@@ -30,6 +30,12 @@
     /* 簡譜輸出區塊：純白無框線與無陰影 */
     .sheet-wrapper { margin-top: 25px; padding: 10px 0; background: #ffffff; border: none; box-shadow: none; }
     #scoreContainer svg { display: block; width: 100%; height: auto; }
+    .score-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 10px; }
+    .score-tool { padding: 7px 11px; background: #fff; border: 1px solid #94a3b8; border-radius: 6px; color: #1e293b; cursor: pointer; }
+    .score-tool[aria-pressed="true"] { background: #dbeafe; border-color: #2563eb; }
+    .note-target { cursor: pointer; outline: none; }
+    .note-target:hover rect, .note-target:focus rect, .note-target[aria-pressed="true"] rect { fill: #dbeafe; }
+    .layout-version { margin: -0.2rem 0 0.8rem; color: #475569; font-size: 0.82rem; }
     .model-info-footer { margin-top: 25px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 0.85rem; color: #64748b; display: flex; align-items: center; justify-content: space-between; }
     .badge { display: inline-block; padding: 2px 10px; font-size: 0.8rem; font-weight: 600; border-radius: 9999px; background: #e0e7ff; color: #3730a3; font-family: monospace; }
   </style>
@@ -37,6 +43,7 @@
 <body>
   <div class="container">
     <h1>五線譜轉簡譜工具</h1>
+    <p class="layout-version">版面 v3 · 每行四小節 · 1.5 倍行距</p>
     
     <div class="upload-zone" id="dropZone">
       <p id="uploadText">點擊或拖曳五線譜圖片至此（支援 PNG / JPG）</p>
@@ -66,6 +73,10 @@
 
     <!-- 簡譜預覽與匯出區域 -->
     <div id="exportableSheet" class="sheet-wrapper" style="display: none;">
+      <div class="score-tools">
+        <button type="button" class="score-tool" id="slurEditBtn" aria-pressed="false">補畫或移除連奏弧</button>
+        <span class="input-hint" id="slurEditHint" role="status"></span>
+      </div>
       <div id="scoreContainer"></div>
       
       <!-- 引擎與生成時間資訊列（PDF 匯出時會自動隱藏） -->
@@ -85,6 +96,8 @@
     const MEASURES_PER_ROW = 4;
     const MEASURE_WIDTH = (SCORE_WIDTH - 2 * SCORE_MARGIN) / MEASURES_PER_ROW;
     const NOTE_PADDING = 10;
+    const ROW_SPACING = 1.5;
+    const LAYOUT_VERSION = "v3";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -99,6 +112,8 @@
     const errorBox = document.getElementById("errorBox");
     const sheet = document.getElementById("exportableSheet");
     const scoreContainer = document.getElementById("scoreContainer");
+    const slurEditBtn = document.getElementById("slurEditBtn");
+    const slurEditHint = document.getElementById("slurEditHint");
 
     let currentImage = null;
     let currentScore = null;
@@ -106,6 +121,9 @@
     let fileSelection = 0;
     let conversion = null;
     let exporting = false;
+    let editingSlurs = false;
+    let slurStartIndex = null;
+    const slurEdits = new Set();
 
     dropZone.addEventListener("click", () => fileInput.click());
     fileInput.addEventListener("click", event => event.stopPropagation());
@@ -127,6 +145,37 @@
     });
     arrangerInput.addEventListener("input", updateResult);
     measureCountInput.addEventListener("input", updateResult);
+    slurEditBtn.addEventListener("click", () => {
+      editingSlurs = !editingSlurs;
+      slurStartIndex = null;
+      updateResult();
+    });
+    scoreContainer.addEventListener("click", event => chooseSlurNote(event.target));
+    scoreContainer.addEventListener("keydown", event => {
+      if (!editingSlurs || !["Enter", " "].includes(event.key) || !event.target.closest("[data-note-index]")) return;
+      event.preventDefault();
+      chooseSlurNote(event.target, true);
+    });
+
+    function toggleSlurPair(edits, a, b) {
+      if (a === b) return;
+      const key = `${Math.min(a, b)}:${Math.max(a, b)}`;
+      if (!edits.delete(key)) edits.add(key);
+    }
+
+    function chooseSlurNote(target, restoreFocus = false) {
+      if (!editingSlurs || !currentScore) return;
+      const note = target.closest("[data-note-index]");
+      if (!note) return;
+      const index = Number(note.dataset.noteIndex);
+      if (slurStartIndex === null) slurStartIndex = index;
+      else {
+        toggleSlurPair(slurEdits, slurStartIndex, index);
+        slurStartIndex = null;
+      }
+      updateResult();
+      if (restoreFocus) scoreContainer.querySelector(`[data-note-index="${index}"]`)?.focus();
+    }
 
     function showError(message = "") {
       errorBox.textContent = message;
@@ -136,6 +185,9 @@
     function clearResult() {
       currentScore = null;
       currentPages = [];
+      editingSlurs = false;
+      slurStartIndex = null;
+      slurEdits.clear();
       scoreContainer.replaceChildren();
       pdfBtn.style.display = "none";
       sheet.style.display = "none";
@@ -474,9 +526,15 @@
 
       statusBar.textContent = [status, ...notes].join(" ");
       showError(errors.join("\n"));
-      const rows = renderRows(currentScore.measures, errors.length === 0);
+      const rows = renderRows(currentScore.measures, errors.length === 0, slurEdits);
       const header = renderHeader(currentScore, arrangerInput.value.trim());
-      scoreContainer.innerHTML = composeSvg(header, rows);
+      const previewRows = editingSlurs
+        ? renderRows(currentScore.measures, errors.length === 0, slurEdits, { selected: slurStartIndex }) : rows;
+      scoreContainer.innerHTML = composeSvg(header, previewRows, editingSlurs);
+      slurEditBtn.setAttribute("aria-pressed", String(editingSlurs));
+      slurEditHint.textContent = !editingSlurs ? "" : slurStartIndex === null
+        ? "點選連奏弧的一端。選取既有弧線的兩端可移除。"
+        : "再點選另一端的音符。";
       currentPages = errors.length ? [] : paginateRows(rows);
       sheet.style.display = "block";
       pdfBtn.style.display = currentPages.length ? "inline-block" : "none";
@@ -582,9 +640,10 @@
       return markup;
     }
 
-    function renderConnections(rows) {
+    function renderConnections(rows, edits) {
       const notes = rows.flatMap((row, rowIndex) => row.notes.map(placed => ({ ...placed, rowIndex })));
       const openSlurs = [];
+      const editedPairs = new Set(edits);
       function draw(start, end, kind) {
         const tie = kind === "tie";
         for (let index = start.rowIndex; index <= end.rowIndex; index++) {
@@ -603,8 +662,11 @@
       const accidental = note => note.accidental === "♮" ? "" : note.accidental;
       notes.forEach((placed, index) => {
         const { note } = placed;
-        if (note.slurEnd && openSlurs.length) draw(openSlurs.pop(), placed, "slur");
-        if (note.slurStart) openSlurs.push(placed);
+        if (note.slurEnd && openSlurs.length) {
+          const start = openSlurs.pop();
+          if (!editedPairs.delete(`${start}:${index}`)) draw(notes[start], placed, "slur");
+        }
+        if (note.slurStart) openSlurs.push(index);
 
         const next = notes[index + 1];
         if (note.tieToNext && next?.note.pitch === note.pitch && next.note.octave === note.octave
@@ -612,19 +674,30 @@
           draw(placed, next, "tie");
         }
       });
+      for (const pair of editedPairs) {
+        const [start, end] = pair.split(":").map(Number);
+        if (notes[start]?.note.pitch && notes[end]?.note.pitch) draw(notes[start], notes[end], "slur");
+      }
     }
 
-    function renderRows(measures, complete) {
+    function renderRows(measures, complete, edits = new Set(), editor = null) {
       const rows = [];
+      let nextNoteIndex = 0;
+      let above = 0;
+      let below = 0;
+      let underlines = 0;
+      for (const measure of measures) {
+        for (const note of measure.notes) {
+          above = Math.max(above, note.octave);
+          below = Math.max(below, -note.octave);
+          underlines = Math.max(underlines, noteUnderlines(note));
+        }
+      }
+      const y = 64 + 8 * above;
+      const slurY = y - 38 - 8 * Math.max(above - 1, 0);
+      const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
       for (let offset = 0; offset < measures.length; offset += MEASURES_PER_ROW) {
         const group = measures.slice(offset, offset + MEASURES_PER_ROW);
-        const notes = group.flatMap(measure => measure.notes);
-        const above = Math.max(0, ...notes.map(note => note.octave));
-        const below = Math.max(0, ...notes.map(note => -note.octave));
-        const underlines = Math.max(0, ...notes.map(noteUnderlines));
-        const y = 64 + 8 * above;
-        const slurY = y - 38 - 8 * Math.max(above - 1, 0);
-        const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
         const row = {
           notes: [],
           height: tieY + 14,
@@ -641,8 +714,13 @@
             row.markup += `<text x="${placed.left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
           }
 
-          for (const { note, x, squeeze, dashes } of placed.notes) {
-            row.markup += `<g transform="translate(${x} 0) scale(${squeeze} 1)">${renderNote(note, 0, y)}</g>`;
+          for (const [index, { note, x, squeeze, dashes }] of placed.notes.entries()) {
+            const noteIndex = nextNoteIndex++;
+            const target = editor && note.pitch;
+            const attributes = target
+              ? ` class="note-target" data-note-index="${noteIndex}" role="button" tabindex="0" aria-pressed="${editor.selected === noteIndex}" aria-label="第 ${measure.label} 小節第 ${index + 1} 個音符"` : "";
+            const hitbox = target ? `<rect x="-20" y="${y - 29}" width="40" height="50" rx="4" fill="transparent"/>` : "";
+            row.markup += `<g${attributes} transform="translate(${x} 0) scale(${squeeze} 1)">${hitbox}${renderNote(note, 0, y)}</g>`;
             for (const dash of dashes) {
               row.markup += `<text x="${dash}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
             }
@@ -656,18 +734,25 @@
         });
         rows.push(row);
       }
-      renderConnections(rows);
+      renderConnections(rows, edits);
       return rows;
     }
 
-    function composeSvg(header, rows) {
+    function rowOffsets(rows) {
       let height = HEADER_HEIGHT;
-      const content = rows.map(row => {
-        const group = `<g transform="translate(0 ${height})">${row.markup}</g>`;
-        height += row.height;
-        return group;
-      }).join("");
-      return `<svg xmlns="http://www.w3.org/2000/svg" width="${SCORE_WIDTH}" height="${height}" viewBox="0 0 ${SCORE_WIDTH} ${height}" font-family="Arial, sans-serif" role="img" aria-label="簡譜"><rect width="100%" height="100%" fill="#fff"/>${header}${content}</svg>`;
+      const positions = rows.map((row, index) => {
+        const y = height;
+        height += index === rows.length - 1 ? row.height : row.height * ROW_SPACING;
+        return y;
+      });
+      return { height: Math.ceil(height), positions };
+    }
+
+    function composeSvg(header, rows, editing = false) {
+      const { height, positions } = rowOffsets(rows);
+      const content = rows.map((row, index) => `<g transform="translate(0 ${positions[index]})">${row.markup}</g>`).join("");
+      const role = editing ? "group" : "img";
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${SCORE_WIDTH}" height="${height}" viewBox="0 0 ${SCORE_WIDTH} ${height}" font-family="Arial, sans-serif" role="${role}" aria-label="簡譜"><rect width="100%" height="100%" fill="#fff"/>${header}${content}</svg>`;
     }
 
     const PRINT_MARGIN = 10;
@@ -679,22 +764,19 @@
       const maxHeight = (A4_HEIGHT - 2 * PRINT_MARGIN) * SCORE_WIDTH / PRINT_WIDTH;
       const pages = [];
       let page = [];
-      let height = HEADER_HEIGHT;
       for (const row of rows) {
-        if (height + row.height > maxHeight && page.length) {
+        if (page.length && rowOffsets([...page, row]).height > maxHeight) {
           pages.push(page);
           page = [];
-          height = HEADER_HEIGHT;
         }
         page.push(row);
-        height += row.height;
       }
       if (page.length) pages.push(page);
       return pages;
     }
 
     async function rasterizePage(svg, rows) {
-      const height = HEADER_HEIGHT + rows.reduce((sum, row) => sum + row.height, 0);
+      const { height } = rowOffsets(rows);
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
       try {
         const image = new Image();
@@ -723,6 +805,7 @@
         const { jsPDF } = window.jspdf ?? {};
         if (!jsPDF) throw new Error("PDF 元件載入失敗。請重新整理後再試。");
         const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
+        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; 4 measures per row; 1.5x row spacing` });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
           const { image, height } = await rasterizePage(composeSvg(header, rows), rows);
@@ -731,7 +814,7 @@
           pdf.addImage(image, "PNG", PRINT_MARGIN, PRINT_MARGIN, PRINT_WIDTH, printHeight, undefined, "FAST");
         }
         const filename = score.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "簡譜樂譜";
-        pdf.save(`${filename}_簡譜.pdf`);
+        pdf.save(`${filename}_簡譜_${LAYOUT_VERSION}.pdf`);
       } catch (error) {
         if (currentScore === score) showError(`PDF 產出失敗：${error.message}`);
       } finally {
