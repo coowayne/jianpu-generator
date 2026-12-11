@@ -7,88 +7,253 @@
   <!-- 引入 PDF 匯出函式庫 -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 20px; background: #f8fafc; color: #1e293b; }
-    .container { max-width: 1150px; margin: 0 auto; background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
-    h1 { font-size: 1.5rem; margin-bottom: 1rem; }
-    .upload-zone { border: 2px dashed #cbd5e1; border-radius: 8px; padding: 30px; text-align: center; cursor: pointer; transition: all 0.2s; background: #fafafa; }
-    .upload-zone:hover, .upload-zone.dragover { border-color: #3b82f6; background: #eff6ff; }
-    .preview-container { margin-top: 15px; display: none; text-align: center; }
-    .preview-img { max-width: 100%; max-height: 250px; border-radius: 6px; border: 1px solid #e2e8f0; }
-    
-    .input-row { margin-top: 15px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; }
-    .text-input { padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 0.95rem; width: 220px; }
-    .measure-count-input { width: 80px; }
-    .input-hint { margin: 6px 0 0; color: #475569; font-size: 0.85rem; }
-    
-    .btn { background: #2563eb; color: #fff; border: none; padding: 10px 20px; border-radius: 6px; font-size: 1rem; cursor: pointer; margin-top: 15px; font-weight: 500; }
-    .btn:disabled { background: #94a3b8; cursor: not-allowed; }
-    .btn-pdf { background: #059669; margin-left: 10px; display: none; }
-    .btn-pdf:hover { background: #047857; }
-    .status-bar { margin-top: 15px; font-weight: 500; font-size: 0.95rem; }
-    .error-box { margin-top: 15px; padding: 12px; background: #fef2f2; border: 1px solid #fecaca; border-radius: 6px; color: #b91c1c; font-size: 0.9rem; overflow-wrap: anywhere; white-space: pre-wrap; display: none; }
-    
-    /* 簡譜輸出區塊：純白無框線與無陰影 */
-    .sheet-wrapper { margin-top: 25px; padding: 10px 0; background: #ffffff; border: none; box-shadow: none; }
+    :root {
+      color-scheme: light;
+      --ink: #27231f;
+      --subtle: #5e574e;
+      --accent: #a8432d;
+      --accent-dark: #873522;
+      --paper: #f6f1e9;
+      --white: #fffcf7;
+      --line: #e3d9cc;
+      --serif: "Noto Serif TC", "Noto Serif CJK TC", "Songti TC", "PMingLiU", Georgia, serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: system-ui, -apple-system, "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif;
+      line-height: 1.55;
+    }
+    a { color: inherit; }
+    input, button { font: inherit; }
+    :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+    .site-shell { max-width: 1192px; margin: auto; padding: 0 32px 72px; }
+    .site-header {
+      height: 86px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+    }
+    .brand { display: flex; gap: 12px; align-items: center; font-size: 1.08rem; font-weight: 740; }
+    .brand-icon {
+      display: grid;
+      width: 38px;
+      height: 38px;
+      place-items: center;
+      border-radius: 10px;
+      color: #fff9ed;
+      background: var(--accent);
+      font-family: Georgia, serif;
+      font-size: 1.65rem;
+      line-height: 1;
+    }
+    .layout-version { margin: 0; color: var(--subtle); font-size: .84rem; }
+    .hero {
+      display: grid;
+      grid-template-columns: 1fr 1.06fr;
+      min-height: 400px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      background: #fdf8ef;
+      box-shadow: 0 18px 44px #4e372b12;
+    }
+    .hero-copy { padding: clamp(32px, 5vw, 64px); align-self: center; }
+    h1 {
+      margin: 0;
+      font-family: var(--serif);
+      font-size: clamp(2.9rem, 6vw, 5.4rem);
+      line-height: 1.02;
+      letter-spacing: -.055em;
+      font-weight: 750;
+    }
+    h1 span { display: block; color: var(--accent); }
+    .hero-description { margin: 24px 0; color: var(--subtle); max-width: 26em; font-size: 1rem; }
+    .hero-photo { position: relative; margin: 0; background: #5b3e2e; }
+    .hero-photo img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 52% 55%; }
+    .btn {
+      display: inline-flex;
+      min-height: 43px;
+      padding: 10px 17px;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: var(--accent);
+      color: #fffaf3;
+      cursor: pointer;
+      text-decoration: none;
+      font-weight: 680;
+    }
+    .btn:hover { background: var(--accent-dark); }
+    .btn:disabled { background: #e6dcd0; color: #655a4f; cursor: not-allowed; }
+    .workspace { margin-top: 32px; scroll-margin-top: 24px; }
+    .workspace-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .panel { min-width: 0; padding: 26px; background: var(--white); border: 1px solid var(--line); border-radius: 16px; }
+    .panel h2, .sheet-wrapper h2 { margin: 0 0 17px; font-family: var(--serif); font-size: 1.32rem; line-height: 1.2; }
+    .upload-zone {
+      display: grid;
+      width: 100%;
+      min-height: 191px;
+      place-content: center;
+      gap: 8px;
+      padding: 18px;
+      background: #fcf3e6;
+      color: var(--ink);
+      border: 1.5px dashed #bd947e;
+      border-radius: 12px;
+      text-align: center;
+      cursor: pointer;
+    }
+    .upload-zone:hover, .upload-zone.dragover { border-color: var(--accent); background: #f7e7d7; }
+    .upload-zone strong { overflow-wrap: anywhere; }
+    .upload-plus {
+      display: grid;
+      place-items: center;
+      margin: 0 auto 4px;
+      width: 40px;
+      height: 40px;
+      border: 1px solid #e0b8a6;
+      border-radius: 10px;
+      background: #fff9ef;
+      color: var(--accent);
+      font-weight: 500;
+      font-size: 1.55rem;
+      line-height: 1;
+    }
+    .upload-format, .input-hint { color: var(--subtle); font-size: .85rem; }
+    .preview-container { display: none; margin-top: 14px; text-align: center; }
+    .preview-img { display: block; max-width: 100%; max-height: 220px; margin: 0 auto; border: 1px solid var(--line); border-radius: 8px; }
+    .input-row { display: grid; grid-template-columns: minmax(8.5rem, 1fr) minmax(0, 1.2fr); align-items: center; gap: 12px; margin: 0 0 10px; }
+    .input-row label { font-size: .94rem; font-weight: 620; }
+    .text-input {
+      width: 100%;
+      min-width: 0;
+      padding: 8px 11px;
+      color: var(--ink);
+      border: 1px solid #cec0b2;
+      border-radius: 7px;
+      background: #fffdf9;
+      font-size: 16px;
+    }
+    .input-hint { margin: 4px 0 12px; }
+    .form-actions { margin-top: 16px; }
+    .btn-pdf { display: none; }
+    .status-bar, .error-box { margin-top: 16px; font-size: .94rem; }
+    .status-bar:empty { display: none; }
+    .error-box { display: none; padding: 12px; border: 1px solid #e6a991; border-radius: 8px; color: #8a2d1e; white-space: pre-wrap; overflow-wrap: anywhere; background: #fff4ed; }
+    .sheet-wrapper { display: none; margin-top: 18px; padding: 24px 22px 14px; background: #fff; border: 1px solid var(--line); border-radius: 16px; }
+    .score-header, .score-tools, .model-info-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .score-header, .model-info-footer { justify-content: space-between; }
+    .score-header h2 { margin: 0; }
+    .score-tools { margin-top: 12px; }
+    .score-tools .input-hint { margin: 0; }
+    .score-tool { padding: 7px 11px; background: #fff; border: 1px solid #c3ad9a; border-radius: 6px; color: var(--ink); cursor: pointer; }
+    .score-tool[aria-pressed="true"] { background: #fde8d9; border-color: var(--accent); }
+    #scoreContainer { overflow-x: auto; }
     #scoreContainer svg { display: block; width: 100%; height: auto; }
-    .score-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-bottom: 10px; }
-    .score-tool { padding: 7px 11px; background: #fff; border: 1px solid #94a3b8; border-radius: 6px; color: #1e293b; cursor: pointer; }
-    .score-tool[aria-pressed="true"] { background: #dbeafe; border-color: #2563eb; }
     .note-target { cursor: pointer; outline: none; }
-    .note-target:hover rect, .note-target:focus rect, .note-target[aria-pressed="true"] rect { fill: #dbeafe; }
-    .layout-version { margin: -0.2rem 0 0.8rem; color: #475569; font-size: 0.82rem; }
-    .model-info-footer { margin-top: 25px; padding-top: 10px; border-top: 1px solid #e2e8f0; font-size: 0.85rem; color: #64748b; display: flex; align-items: center; justify-content: space-between; }
-    .badge { display: inline-block; padding: 2px 10px; font-size: 0.8rem; font-weight: 600; border-radius: 9999px; background: #e0e7ff; color: #3730a3; font-family: monospace; }
+    .note-target:hover rect, .note-target:focus rect, .note-target[aria-pressed="true"] rect { fill: #fde8d9; }
+    .model-info-footer { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .82rem; color: var(--subtle); }
+    .badge { font-family: ui-monospace, monospace; font-weight: 650; }
+    @media (max-width: 760px) {
+      .site-shell { padding: 0 18px 44px; }
+      .site-header { height: 64px; }
+      .hero, .workspace-grid { grid-template-columns: 1fr; }
+      .hero-copy { padding: 34px 26px; }
+      .hero-photo { min-height: 205px; }
+      .workspace { margin-top: 22px; }
+      .panel { padding: 20px; }
+    }
+    @media (max-width: 390px) {
+      .site-shell { padding-inline: 12px; }
+      .hero-copy { padding-inline: 21px; }
+      .panel { padding: 16px; }
+      .input-row { grid-template-columns: minmax(7.5rem, 1fr) minmax(0, 1fr); gap: 8px; }
+    }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
   </style>
 </head>
 <body>
-  <div class="container">
-    <h1>五線譜轉簡譜工具</h1>
-    <p class="layout-version">版面 v4</p>
-    
-    <div class="upload-zone" id="dropZone">
-      <p id="uploadText">點擊或拖曳五線譜圖片至此（支援 PNG / JPG）</p>
-      <input type="file" id="fileInput" accept="image/*" style="display: none;">
-    </div>
+  <div class="site-shell">
+    <header class="site-header">
+      <div class="brand"><span class="brand-icon" aria-hidden="true">♫</span><span>簡譜工作室</span></div>
+      <p class="layout-version">版面 v5</p>
+    </header>
 
-    <div class="preview-container" id="previewContainer">
-      <img id="imagePreview" class="preview-img" alt="樂譜預覽">
-      
-      <!-- 打譜者輸入欄位 -->
-      <div class="input-row">
-        <label for="arrangerInput" style="font-weight: 500;">打譜者姓名：</label>
-        <input type="text" id="arrangerInput" class="text-input" placeholder="例如：陳大明" value="">
-      </div>
-      <div class="input-row">
-        <label for="measuresPerRowInput">每行小節數</label>
-        <input type="number" id="measuresPerRowInput" class="text-input measure-count-input" min="1" max="9007199254740991" step="1" value="4" required>
-      </div>
-      <div class="input-row">
-        <label for="measureCountInput">原譜小節數（選填）</label>
-        <input type="number" id="measureCountInput" class="text-input measure-count-input" min="1" step="1" aria-describedby="measureCountHint">
-      </div>
-      <p class="input-hint" id="measureCountHint">輸入原譜印出的小節數，可比對辨識結果。反覆段只計一次。</p>
+    <main>
+      <section class="hero" aria-labelledby="pageTitle">
+        <div class="hero-copy">
+          <h1 id="pageTitle">五線譜<span>轉簡譜</span></h1>
+          <p class="hero-description">上傳五線譜圖片，取得可以校訂連奏弧、調整排版並匯出 PDF 的主旋律簡譜。</p>
+          <a class="btn" href="#workspace">上傳樂譜 <span aria-hidden="true">↓</span></a>
+        </div>
+        <figure class="hero-photo">
+          <img src="studio-piano.webp" alt="" width="1200" height="800" fetchpriority="high">
+        </figure>
+      </section>
 
-      <button class="btn" id="convertBtn" onclick="startConvert()">開始轉換為簡譜</button>
-      <button class="btn btn-pdf" id="downloadPdfBtn" onclick="exportToPdf()">下載為 PDF 檔</button>
-    </div>
+      <div class="workspace" id="workspace">
+        <div class="workspace-grid">
+          <section class="panel" aria-labelledby="uploadTitle">
+            <h2 id="uploadTitle">樂譜圖片</h2>
+            <input type="file" id="fileInput" accept="image/*" hidden>
+            <button type="button" class="upload-zone" id="dropZone">
+              <span class="upload-plus" aria-hidden="true">＋</span>
+              <strong id="uploadText">選擇圖片或拖曳到這裡</strong>
+              <span class="upload-format">支援 PNG、JPG 等圖片格式</span>
+            </button>
+            <div class="preview-container" id="previewContainer">
+              <img id="imagePreview" class="preview-img" alt="原譜預覽">
+            </div>
+          </section>
 
-    <div class="status-bar" id="statusBar" role="status"></div>
-    <div class="error-box" id="errorBox" role="alert"></div>
+          <section class="panel" aria-labelledby="settingsTitle">
+            <h2 id="settingsTitle">轉換設定</h2>
+            <div class="input-row">
+              <label for="arrangerInput">打譜者姓名（選填）</label>
+              <input type="text" id="arrangerInput" class="text-input">
+            </div>
+            <div class="input-row">
+              <label for="measuresPerRowInput">每行小節數</label>
+              <input type="number" id="measuresPerRowInput" class="text-input" min="1" max="9007199254740991" step="1" value="4" required>
+            </div>
+            <div class="input-row">
+              <label for="measureCountInput">原譜小節數（選填）</label>
+              <input type="number" id="measureCountInput" class="text-input" min="1" step="1" aria-describedby="measureCountHint">
+            </div>
+            <p class="input-hint" id="measureCountHint">用來比對辨識結果。反覆段只計一次。</p>
+            <div class="form-actions">
+              <button type="button" class="btn" id="convertBtn" onclick="startConvert()" disabled>開始轉換</button>
+            </div>
+          </section>
+        </div>
 
-    <!-- 簡譜預覽與匯出區域 -->
-    <div id="exportableSheet" class="sheet-wrapper" style="display: none;">
-      <div class="score-tools">
-        <button type="button" class="score-tool" id="slurEditBtn" aria-pressed="false">補畫或移除連奏弧</button>
-        <span class="input-hint" id="slurEditHint" role="status"></span>
+        <div class="status-bar" id="statusBar" role="status"></div>
+        <div class="error-box" id="errorBox" role="alert"></div>
+
+        <section id="exportableSheet" class="sheet-wrapper" aria-labelledby="scoreTitle">
+          <div class="score-header">
+            <h2 id="scoreTitle">簡譜預覽</h2>
+            <button type="button" class="btn btn-pdf" id="downloadPdfBtn" onclick="exportToPdf()">下載 PDF</button>
+          </div>
+          <div class="score-tools">
+            <button type="button" class="score-tool" id="slurEditBtn" aria-pressed="false">補畫或移除連奏弧</button>
+            <span class="input-hint" id="slurEditHint" role="status"></span>
+          </div>
+          <div id="scoreContainer"></div>
+          <div class="model-info-footer" id="modelFooter">
+            <span>辨識模型 <span class="badge" id="usedModelBadge"></span></span>
+            <span id="genTimestamp"></span>
+          </div>
+        </section>
       </div>
-      <div id="scoreContainer"></div>
-      
-      <!-- 引擎與生成時間資訊列（PDF 匯出時會自動隱藏） -->
-      <div class="model-info-footer" id="modelFooter">
-        <span>樂譜辨識轉換引擎：<span class="badge" id="usedModelBadge"></span></span>
-        <span id="genTimestamp"></span>
-      </div>
-    </div>
+    </main>
   </div>
 
   <script>
@@ -96,11 +261,11 @@
     const SCORE_WIDTH = 1080;
     const SCORE_MARGIN = 35;
     const HEADER_HEIGHT = 120;
-    const NOTE_WIDTH = 48;
+    const NOTE_HALF_WIDTH = 9;
     const DEFAULT_MEASURES_PER_ROW = 4;
     const NOTE_PADDING = 10;
     const ROW_SPACING = 1.5;
-    const LAYOUT_VERSION = "v4";
+    const LAYOUT_VERSION = "v5";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -534,11 +699,12 @@
       else if (currentScore.expectedCount !== null) status = `已辨識 ${count} 小節，符合服務預計數。可輸入原譜小節數再核對。`;
       else status = `已辨識 ${count} 小節。可輸入原譜小節數核對完整性。`;
 
-      statusBar.textContent = [status, ...notes].join(" ");
-      showError(errors.join("\n"));
       const layout = { edits: slurEdits, measuresPerRow: currentMeasuresPerRow };
       const rows = renderRows(currentScore.measures, errors.length === 0, layout);
-      const header = renderHeader(currentScore, arrangerInput.value.trim());
+      if (rows[0].scoreWidth > SCORE_WIDTH) notes.push("短音符較密集，可左右滑動預覽。");
+      statusBar.textContent = [status, ...notes].join(" ");
+      showError(errors.join("\n"));
+      const header = renderHeader(currentScore, arrangerInput.value.trim(), rows[0].scoreWidth);
       const previewRows = editingSlurs
         ? renderRows(currentScore.measures, errors.length === 0, { ...layout, editor: { selected: slurStartIndex } }) : rows;
       scoreContainer.innerHTML = composeSvg(header, previewRows, editingSlurs);
@@ -558,13 +724,13 @@
         .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
     }
 
-    function renderHeader(score, arranger) {
+    function renderHeader(score, arranger, width = SCORE_WIDTH) {
       const titleSize = Math.min(28, 900 / [...score.title].length);
       const key = score.key ? `1 = ${score.key}` : "調號未回報";
       const timeX = SCORE_MARGIN + [...key].length * 14 + 19;
       let markup = `
-        <text x="${SCORE_WIDTH / 2}" y="42" font-size="${titleSize}" font-weight="bold" text-anchor="middle">${escapeSvgText(score.title)}</text>
-        <text x="${SCORE_WIDTH - SCORE_MARGIN}" y="76" font-size="16" text-anchor="end">${arranger ? escapeSvgText(`${arranger} 打譜`) : ""}</text>
+        <text x="${width / 2}" y="42" font-size="${titleSize}" font-weight="bold" text-anchor="middle">${escapeSvgText(score.title)}</text>
+        <text x="${width - SCORE_MARGIN}" y="76" font-size="16" text-anchor="end">${arranger ? escapeSvgText(`${arranger} 打譜`) : ""}</text>
         <text x="${SCORE_MARGIN}" y="105" font-size="19" font-weight="bold">${escapeSvgText(key)}</text>`;
       if (score.meter) {
         const [top, bottom] = score.meter.text.split("/");
@@ -605,24 +771,47 @@
       return svg;
     }
 
-    function placeMeasure(measure, column, alignPickup, measureWidth) {
-      const left = SCORE_MARGIN + column * measureWidth;
-      const padding = Math.min(NOTE_PADDING, measureWidth / 4);
+    function measureTiming(measure, alignPickup) {
       const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters);
-      const beatWidth = (measureWidth - 2 * padding) / span;
       let beat = alignPickup ? span - measure.quarters : 0;
       const notes = measure.notes.map(note => {
-        const centerOf = offset => left + padding + (beat + offset) * beatWidth;
-        // 把音符放在所佔拍格的中央，長音的增時線各佔一拍。
-        const x = centerOf(Math.min(note.quarters, 1) / 2);
-        const squeeze = Math.min(1, Math.min(note.quarters, 1) * beatWidth / NOTE_WIDTH);
+        const center = beat + Math.min(note.quarters, 1) / 2;
         const dashes = Array.from({ length: Math.max(0, note.duration - 1) }, (_, index) =>
-          centerOf(index + 1.5)
+          beat + index + 1.5
         );
         const start = beat;
         beat += note.quarters;
-        return { note, x, squeeze, dashes, start, end: beat };
+        return { note, center, dashes, start, end: beat };
       });
+      return { span, notes };
+    }
+
+    // 音符字形固定大小。小節的最小寬度由拍點、升降記號和附點決定。
+    function minimumMeasureWidth({ span, notes }) {
+      const glyphs = notes.flatMap(({ note, center, dashes }) => [{
+        center,
+        left: note.accidental ? 28 : NOTE_HALF_WIDTH,
+        right: note.dots ? 16 + 7 * (note.dots - 1) : NOTE_HALF_WIDTH
+      }, ...dashes.map(center => ({ center, left: NOTE_HALF_WIDTH, right: NOTE_HALF_WIDTH }))]);
+      const first = glyphs[0];
+      const last = glyphs[glyphs.length - 1];
+      let unit = Math.max(0, (first.left + 2 - NOTE_PADDING) / first.center,
+        (last.right + 2 - NOTE_PADDING) / (span - last.center));
+      for (let index = 1; index < glyphs.length; index++) {
+        const previous = glyphs[index - 1];
+        const current = glyphs[index];
+        unit = Math.max(unit, (previous.right + current.left + 3) / (current.center - previous.center));
+      }
+      return Math.ceil(2 * NOTE_PADDING + span * unit);
+    }
+
+    function placeMeasure({ span, notes: timing }, column, measureWidth) {
+      const left = SCORE_MARGIN + column * measureWidth;
+      const beatWidth = (measureWidth - 2 * NOTE_PADDING) / span;
+      const xAt = beat => left + NOTE_PADDING + beat * beatWidth;
+      const notes = timing.map(({ note, center, dashes, start, end }) => ({
+        note, x: xAt(center), dashes: dashes.map(xAt), start, end
+      }));
       return { left, right: left + measureWidth, notes };
     }
 
@@ -632,7 +821,7 @@
       for (let level = 1; level <= levels; level++) {
         const lineY = y + 8 + (level - 1) * 5;
         let group = null;
-        for (const { note, x, squeeze, start, end } of notes) {
+        for (const { note, x, start, end } of notes) {
           const beat = Math.floor(start / beatLength);
           const joins = group && group.end === start && group.beat === beat && end <= (beat + 1) * beatLength;
           if (group && (noteUnderlines(note) < level || !joins)) {
@@ -641,8 +830,8 @@
           }
           if (noteUnderlines(note) < level) continue;
           group = {
-            left: group?.left ?? x - 10 * squeeze,
-            right: x + 10 * squeeze,
+            left: group?.left ?? x - 10,
+            right: x + 10,
             end,
             beat
           };
@@ -695,7 +884,11 @@
     function renderRows(measures, complete, {
       edits = new Set(), editor = null, measuresPerRow = DEFAULT_MEASURES_PER_ROW
     } = {}) {
-      const measureWidth = (SCORE_WIDTH - 2 * SCORE_MARGIN) / measuresPerRow;
+      const columns = Math.min(measuresPerRow, Math.max(DEFAULT_MEASURES_PER_ROW, measures.length));
+      const timings = measures.map((measure, index) => measureTiming(measure, index === 0));
+      const measureWidth = timings.reduce((width, timing) => Math.max(width, minimumMeasureWidth(timing)),
+        (SCORE_WIDTH - 2 * SCORE_MARGIN) / columns);
+      const scoreWidth = 2 * SCORE_MARGIN + columns * measureWidth;
       const rows = [];
       let nextNoteIndex = 0;
       let above = 0;
@@ -718,24 +911,29 @@
           height: tieY + 14,
           slurY,
           tieY,
+          scoreWidth,
           right: SCORE_MARGIN + group.length * measureWidth,
           markup: svgLine(SCORE_MARGIN, y - 28, SCORE_MARGIN, y + 17, 1.8)
         };
 
         group.forEach((measure, column) => {
-          const alignPickup = offset === 0 && column === 0;
-          const placed = placeMeasure(measure, column, alignPickup, measureWidth);
+          const placed = placeMeasure(timings[offset + column], column, measureWidth);
           if (measure.meterChange) {
             row.markup += `<text x="${placed.left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
           }
 
-          for (const [index, { note, x, squeeze, dashes }] of placed.notes.entries()) {
+          for (const [index, { note, x, dashes }] of placed.notes.entries()) {
             const noteIndex = nextNoteIndex++;
             const target = editor && note.pitch;
             const attributes = target
               ? ` class="note-target" data-note-index="${noteIndex}" role="button" tabindex="0" aria-pressed="${editor.selected === noteIndex}" aria-label="第 ${measure.label} 小節第 ${index + 1} 個音符"` : "";
-            const hitbox = target ? `<rect x="-20" y="${y - 29}" width="40" height="50" rx="4" fill="transparent"/>` : "";
-            row.markup += `<g${attributes} transform="translate(${x} 0) scale(${squeeze} 1)">${hitbox}${renderNote(note, 0, y)}</g>`;
+            let hitbox = "";
+            if (target) {
+              const left = Math.max(-20, ((placed.notes[index - 1]?.x ?? placed.left) - x) / 2);
+              const right = Math.min(20, ((placed.notes[index + 1]?.x ?? placed.right) - x) / 2);
+              hitbox = `<rect x="${left}" y="${y - 29}" width="${right - left}" height="50" rx="4" fill="transparent"/>`;
+            }
+            row.markup += `<g${attributes} transform="translate(${x} 0)">${hitbox}${renderNote(note, 0, y)}</g>`;
             for (const dash of dashes) {
               row.markup += `<text x="${dash}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
             }
@@ -763,11 +961,14 @@
       return { height: Math.ceil(height), positions };
     }
 
-    function composeSvg(header, rows, editing = false) {
+    function composeSvg(header, rows, editing = false, rasterWidth = null) {
       const { height, positions } = rowOffsets(rows);
+      const width = rows[0].scoreWidth;
+      const pixelHeight = rasterWidth ? Math.ceil(height * rasterWidth / width) : height;
+      const minWidth = !rasterWidth && width > SCORE_WIDTH ? ` style="min-width:${width}px"` : "";
       const content = rows.map((row, index) => `<g transform="translate(0 ${positions[index]})">${row.markup}</g>`).join("");
       const role = editing ? "group" : "img";
-      return `<svg xmlns="http://www.w3.org/2000/svg" width="${SCORE_WIDTH}" height="${height}" viewBox="0 0 ${SCORE_WIDTH} ${height}" font-family="Arial, sans-serif" role="${role}" aria-label="簡譜"><rect width="100%" height="100%" fill="#fff"/>${header}${content}</svg>`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${rasterWidth ?? width}" height="${pixelHeight}" viewBox="0 0 ${width} ${height}"${minWidth} font-family="Arial, sans-serif" role="${role}" aria-label="簡譜"><rect width="100%" height="100%" fill="#fff"/>${header}${content}</svg>`;
     }
 
     const PRINT_MARGIN = 10;
@@ -776,7 +977,7 @@
     const PRINT_WIDTH = A4_WIDTH - 2 * PRINT_MARGIN;
 
     function paginateRows(rows) {
-      const maxHeight = (A4_HEIGHT - 2 * PRINT_MARGIN) * SCORE_WIDTH / PRINT_WIDTH;
+      const maxHeight = (A4_HEIGHT - 2 * PRINT_MARGIN) * rows[0].scoreWidth / PRINT_WIDTH;
       const pages = [];
       let page = [];
       for (const row of rows) {
@@ -790,19 +991,22 @@
       return pages;
     }
 
-    async function rasterizePage(svg, rows) {
+    async function rasterizePage(header, rows) {
       const { height } = rowOffsets(rows);
+      const width = SCORE_WIDTH * 2;
+      const aspect = height / rows[0].scoreWidth;
+      const svg = composeSvg(header, rows, false, width);
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
       try {
         const image = new Image();
         image.src = url;
         await image.decode();
         const canvas = document.createElement("canvas");
-        canvas.width = SCORE_WIDTH * 2;
-        canvas.height = height * 2;
+        canvas.width = width;
+        canvas.height = Math.ceil(aspect * width);
         const context = canvas.getContext("2d");
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        return { image: canvas.toDataURL("image/png"), height };
+        return { image: canvas.toDataURL("image/png"), aspect };
       } finally {
         URL.revokeObjectURL(url);
       }
@@ -812,7 +1016,7 @@
       if (exporting || !currentScore || !currentPages.length) return;
       const pages = currentPages;
       const score = currentScore;
-      const header = renderHeader(score, arrangerInput.value.trim());
+      const header = renderHeader(score, arrangerInput.value.trim(), pages[0][0].scoreWidth);
       exporting = true;
       pdfBtn.disabled = true;
       pdfBtn.textContent = "正在產出 PDF…";
@@ -823,9 +1027,9 @@
         pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${ROW_SPACING}x row spacing` });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
-          const { image, height } = await rasterizePage(composeSvg(header, rows), rows);
+          const { image, aspect } = await rasterizePage(header, rows);
           if (index) pdf.addPage();
-          const printHeight = height * PRINT_WIDTH / SCORE_WIDTH;
+          const printHeight = aspect * PRINT_WIDTH;
           pdf.addImage(image, "PNG", PRINT_MARGIN, PRINT_MARGIN, PRINT_WIDTH, printHeight, undefined, "FAST");
         }
         const filename = score.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "簡譜樂譜";
