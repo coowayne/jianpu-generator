@@ -82,6 +82,9 @@
     const SCORE_MARGIN = 35;
     const HEADER_HEIGHT = 120;
     const NOTE_WIDTH = 48;
+    const MEASURES_PER_ROW = 4;
+    const MEASURE_WIDTH = (SCORE_WIDTH - 2 * SCORE_MARGIN) / MEASURES_PER_ROW;
+    const NOTE_PADDING = 10;
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -281,7 +284,8 @@
         throw new Error(`拍號格式無法辨識（${text}）。`);
       }
       const [beats, unit] = match.slice(1).map(Number);
-      return { text: `${beats}/${unit}`, quarters: beats * 4 / unit };
+      const beatLength = unit === 8 && beats >= 6 && beats % 3 === 0 ? 1.5 : 4 / unit;
+      return { text: `${beats}/${unit}`, quarters: beats * 4 / unit, beatLength };
     }
 
     const ACCIDENTALS = new Map([
@@ -355,7 +359,13 @@
         throw new Error("休止符不能帶八度或升降記號。");
       }
       const timing = readDuration(durationValue === "" ? 1 : durationValue, dotValue);
-      return { pitch, accidental, octave, ...timing };
+      const note = { pitch, accidental, octave, ...timing };
+      if (pitch && isRecord(token)) {
+        for (const mark of ["slurStart", "slurEnd", "tieToNext"]) {
+          if (token[mark] === true) note[mark] = true;
+        }
+      }
+      return note;
     }
 
     function normalizeScore(data) {
@@ -518,10 +528,6 @@
         svg += `<text x="${x - 9}" y="${y - 2}" font-size="21" text-anchor="end">${note.accidental}</text>`;
       }
       for (let dot = 0; dot < note.dots; dot++) svg += svgDot(x + 13 + dot * 7, y - 7);
-      for (let line = 0; line < underlines; line++) {
-        const lineY = y + 8 + line * 5;
-        svg += svgLine(x - 10, lineY, x + 10, lineY, 2);
-      }
       for (let dot = 0; dot < Math.abs(note.octave); dot++) {
         const dotY = note.octave > 0 ? y - 31 - dot * 8
           : y + (underlines ? 12 + underlines * 5 : 10) + dot * 8;
@@ -530,61 +536,128 @@
       return svg;
     }
 
-    function renderRows(measures, complete) {
-      const innerWidth = SCORE_WIDTH - 2 * SCORE_MARGIN;
-      const groups = [];
-      let row = [];
-      let used = 0;
-      for (const measure of measures) {
-        const slots = measure.notes.reduce((sum, note) => sum + Math.max(1, note.duration), 0);
-        const width = Math.min(innerWidth, Math.max(145, slots * NOTE_WIDTH + 22));
-        if (row.length === 4 || used + width > innerWidth) {
-          groups.push(row);
-          row = [];
-          used = 0;
-        }
-        row.push({ measure, slots, width });
-        used += width;
-      }
-      if (row.length) groups.push(row);
+    function placeMeasure(measure, column, alignPickup) {
+      const left = SCORE_MARGIN + column * MEASURE_WIDTH;
+      const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters);
+      const beatWidth = (MEASURE_WIDTH - 2 * NOTE_PADDING) / span;
+      let beat = alignPickup ? span - measure.quarters : 0;
+      const notes = measure.notes.map(note => {
+        const centerOf = offset => left + NOTE_PADDING + (beat + offset) * beatWidth;
+        // 把音符放在所佔拍格的中央，長音的增時線各佔一拍。
+        const x = centerOf(Math.min(note.quarters, 1) / 2);
+        const squeeze = Math.min(1, Math.min(note.quarters, 1) * beatWidth / NOTE_WIDTH);
+        const dashes = Array.from({ length: Math.max(0, note.duration - 1) }, (_, index) =>
+          centerOf(index + 1.5)
+        );
+        const start = beat;
+        beat += note.quarters;
+        return { note, x, squeeze, dashes, start, end: beat };
+      });
+      return { left, right: left + MEASURE_WIDTH, notes };
+    }
 
-      return groups.map((group, rowIndex) => {
-        const notes = group.flatMap(entry => entry.measure.notes);
+    function renderUnderlines(notes, y, beatLength) {
+      let markup = "";
+      const levels = Math.max(0, ...notes.map(({ note }) => noteUnderlines(note)));
+      for (let level = 1; level <= levels; level++) {
+        const lineY = y + 8 + (level - 1) * 5;
+        let group = null;
+        for (const { note, x, squeeze, start, end } of notes) {
+          const beat = Math.floor(start / beatLength);
+          const joins = group && group.end === start && group.beat === beat && end <= (beat + 1) * beatLength;
+          if (group && (noteUnderlines(note) < level || !joins)) {
+            markup += svgLine(group.left, lineY, group.right, lineY, 2);
+            group = null;
+          }
+          if (noteUnderlines(note) < level) continue;
+          group = {
+            left: group?.left ?? x - 10 * squeeze,
+            right: x + 10 * squeeze,
+            end,
+            beat
+          };
+        }
+        if (group) markup += svgLine(group.left, lineY, group.right, lineY, 2);
+      }
+      return markup;
+    }
+
+    function renderConnections(rows) {
+      const notes = rows.flatMap((row, rowIndex) => row.notes.map(placed => ({ ...placed, rowIndex })));
+      const openSlurs = [];
+      function draw(start, end, kind) {
+        const tie = kind === "tie";
+        for (let index = start.rowIndex; index <= end.rowIndex; index++) {
+          const row = rows[index];
+          const left = index === start.rowIndex ? start.x : SCORE_MARGIN + 3;
+          const right = index === end.rowIndex ? end.x : row.right - 3;
+          if (left >= right) continue;
+          const y = tie ? row.tieY : row.slurY;
+          const bend = tie ? 8 : -11;
+          const width = right - left;
+          row.markup += `<path class="${kind}" d="M ${left} ${y} C ${left + width * 0.22} ${y + bend} ${right - width * 0.22} ${y + bend} ${right} ${y}" fill="none" stroke="#111" stroke-width="1.5"/>`;
+        }
+      }
+
+      // 還原記號與沒有升降記號的音級代表相同音高。
+      const accidental = note => note.accidental === "♮" ? "" : note.accidental;
+      notes.forEach((placed, index) => {
+        const { note } = placed;
+        if (note.slurEnd && openSlurs.length) draw(openSlurs.pop(), placed, "slur");
+        if (note.slurStart) openSlurs.push(placed);
+
+        const next = notes[index + 1];
+        if (note.tieToNext && next?.note.pitch === note.pitch && next.note.octave === note.octave
+          && accidental(next.note) === accidental(note)) {
+          draw(placed, next, "tie");
+        }
+      });
+    }
+
+    function renderRows(measures, complete) {
+      const rows = [];
+      for (let offset = 0; offset < measures.length; offset += MEASURES_PER_ROW) {
+        const group = measures.slice(offset, offset + MEASURES_PER_ROW);
+        const notes = group.flatMap(measure => measure.notes);
         const above = Math.max(0, ...notes.map(note => note.octave));
         const below = Math.max(0, ...notes.map(note => -note.octave));
         const underlines = Math.max(0, ...notes.map(noteUnderlines));
-        const y = Math.max(58, 37 + 8 * above);
-        const height = y + Math.max(34, 20 + 5 * underlines + 8 * below);
-        const totalWidth = group.reduce((sum, entry) => sum + entry.width, 0);
-        const extra = (innerWidth - totalWidth) / 4;
-        let x = SCORE_MARGIN;
-        let markup = svgLine(x, y - 28, x, y + 17, 1.8);
+        const y = 64 + 8 * above;
+        const slurY = y - 38 - 8 * Math.max(above - 1, 0);
+        const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
+        const row = {
+          notes: [],
+          height: tieY + 14,
+          slurY,
+          tieY,
+          right: SCORE_MARGIN + group.length * MEASURE_WIDTH,
+          markup: svgLine(SCORE_MARGIN, y - 28, SCORE_MARGIN, y + 17, 1.8)
+        };
 
-        group.forEach(({ measure, slots, width }, col) => {
-          const measureWidth = width + extra;
-          const end = x + measureWidth;
-          const stride = Math.min(125, (measureWidth - 20) / slots);
-          let center = x + (measureWidth - stride * slots) / 2 + stride / 2;
+        group.forEach((measure, column) => {
+          const alignPickup = offset === 0 && column === 0;
+          const placed = placeMeasure(measure, column, alignPickup);
           if (measure.meterChange) {
-            markup += `<text x="${x + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
+            row.markup += `<text x="${placed.left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
           }
-          // 密集小節可縮窄字形，避免升降記號、附點和下一個音符重疊。
-          const squeeze = Math.min(1, stride / NOTE_WIDTH);
-          for (const note of measure.notes) {
-            markup += `<g transform="translate(${center} 0) scale(${squeeze} 1)">${renderNote(note, 0, y)}</g>`;
-            center += stride;
-            for (let length = 1; length < note.duration; length++) {
-              markup += `<text x="${center}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
-              center += stride;
+
+          for (const { note, x, squeeze, dashes } of placed.notes) {
+            row.markup += `<g transform="translate(${x} 0) scale(${squeeze} 1)">${renderNote(note, 0, y)}</g>`;
+            for (const dash of dashes) {
+              row.markup += `<text x="${dash}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
             }
           }
-          const last = rowIndex === groups.length - 1 && col === group.length - 1;
-          if (last && complete) markup += svgLine(end - 6, y - 28, end - 6, y + 17, 1.4);
-          markup += svgLine(end, y - 28, end, y + 17, last && complete ? 4 : 1.8);
-          x = end;
+          row.notes.push(...placed.notes);
+          row.markup += renderUnderlines(placed.notes, y, measure.meter?.beatLength ?? 1);
+
+          const last = offset + column === measures.length - 1;
+          if (last && complete) row.markup += svgLine(placed.right - 6, y - 28, placed.right - 6, y + 17, 1.4);
+          row.markup += svgLine(placed.right, y - 28, placed.right, y + 17, last && complete ? 4 : 1.8);
         });
-        return { markup, height };
-      });
+        rows.push(row);
+      }
+      renderConnections(rows);
+      return rows;
     }
 
     function composeSvg(header, rows) {
