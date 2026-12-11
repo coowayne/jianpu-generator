@@ -43,7 +43,7 @@
 <body>
   <div class="container">
     <h1>五線譜轉簡譜工具</h1>
-    <p class="layout-version">版面 v3 · 每行四小節 · 1.5 倍行距</p>
+    <p class="layout-version">版面 v4</p>
     
     <div class="upload-zone" id="dropZone">
       <p id="uploadText">點擊或拖曳五線譜圖片至此（支援 PNG / JPG）</p>
@@ -57,6 +57,10 @@
       <div class="input-row">
         <label for="arrangerInput" style="font-weight: 500;">打譜者姓名：</label>
         <input type="text" id="arrangerInput" class="text-input" placeholder="例如：陳大明" value="">
+      </div>
+      <div class="input-row">
+        <label for="measuresPerRowInput">每行小節數</label>
+        <input type="number" id="measuresPerRowInput" class="text-input measure-count-input" min="1" max="9007199254740991" step="1" value="4" required>
       </div>
       <div class="input-row">
         <label for="measureCountInput">原譜小節數（選填）</label>
@@ -93,11 +97,10 @@
     const SCORE_MARGIN = 35;
     const HEADER_HEIGHT = 120;
     const NOTE_WIDTH = 48;
-    const MEASURES_PER_ROW = 4;
-    const MEASURE_WIDTH = (SCORE_WIDTH - 2 * SCORE_MARGIN) / MEASURES_PER_ROW;
+    const DEFAULT_MEASURES_PER_ROW = 4;
     const NOTE_PADDING = 10;
     const ROW_SPACING = 1.5;
-    const LAYOUT_VERSION = "v3";
+    const LAYOUT_VERSION = "v4";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -105,6 +108,7 @@
     const uploadText = document.getElementById("uploadText");
     const imagePreview = document.getElementById("imagePreview");
     const arrangerInput = document.getElementById("arrangerInput");
+    const measuresPerRowInput = document.getElementById("measuresPerRowInput");
     const measureCountInput = document.getElementById("measureCountInput");
     const convertBtn = document.getElementById("convertBtn");
     const pdfBtn = document.getElementById("downloadPdfBtn");
@@ -118,6 +122,7 @@
     let currentImage = null;
     let currentScore = null;
     let currentPages = [];
+    let currentMeasuresPerRow = DEFAULT_MEASURES_PER_ROW;
     let fileSelection = 0;
     let conversion = null;
     let exporting = false;
@@ -144,6 +149,7 @@
       if (file) processFile(file);
     });
     arrangerInput.addEventListener("input", updateResult);
+    measuresPerRowInput.addEventListener("input", updateResult);
     measureCountInput.addEventListener("input", updateResult);
     slurEditBtn.addEventListener("click", () => {
       editingSlurs = !editingSlurs;
@@ -240,6 +246,7 @@
 
     async function startConvert() {
       if (!currentImage || conversion) return;
+      if (!measuresPerRowInput.reportValidity()) return;
       if (!measureCountInput.validity.valid) {
         measureCountInput.reportValidity();
         return;
@@ -511,11 +518,14 @@
     }
 
     function updateResult() {
+      const validRowCount = measuresPerRowInput.validity.valid;
+      if (validRowCount) currentMeasuresPerRow = measuresPerRowInput.valueAsNumber;
       if (!currentScore) return;
       const validInput = measureCountInput.validity.valid;
       const expectedCount = measureCountInput.value && validInput ? measureCountInput.valueAsNumber : null;
       const { errors, notes } = checkScore(currentScore, expectedCount);
       if (!validInput) errors.unshift("原譜小節數須為正整數。");
+      if (!validRowCount) errors.unshift("每行小節數須為正整數。");
 
       const count = currentScore.measures.length;
       let status;
@@ -526,10 +536,11 @@
 
       statusBar.textContent = [status, ...notes].join(" ");
       showError(errors.join("\n"));
-      const rows = renderRows(currentScore.measures, errors.length === 0, slurEdits);
+      const layout = { edits: slurEdits, measuresPerRow: currentMeasuresPerRow };
+      const rows = renderRows(currentScore.measures, errors.length === 0, layout);
       const header = renderHeader(currentScore, arrangerInput.value.trim());
       const previewRows = editingSlurs
-        ? renderRows(currentScore.measures, errors.length === 0, slurEdits, { selected: slurStartIndex }) : rows;
+        ? renderRows(currentScore.measures, errors.length === 0, { ...layout, editor: { selected: slurStartIndex } }) : rows;
       scoreContainer.innerHTML = composeSvg(header, previewRows, editingSlurs);
       slurEditBtn.setAttribute("aria-pressed", String(editingSlurs));
       slurEditHint.textContent = !editingSlurs ? "" : slurStartIndex === null
@@ -594,13 +605,14 @@
       return svg;
     }
 
-    function placeMeasure(measure, column, alignPickup) {
-      const left = SCORE_MARGIN + column * MEASURE_WIDTH;
+    function placeMeasure(measure, column, alignPickup, measureWidth) {
+      const left = SCORE_MARGIN + column * measureWidth;
+      const padding = Math.min(NOTE_PADDING, measureWidth / 4);
       const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters);
-      const beatWidth = (MEASURE_WIDTH - 2 * NOTE_PADDING) / span;
+      const beatWidth = (measureWidth - 2 * padding) / span;
       let beat = alignPickup ? span - measure.quarters : 0;
       const notes = measure.notes.map(note => {
-        const centerOf = offset => left + NOTE_PADDING + (beat + offset) * beatWidth;
+        const centerOf = offset => left + padding + (beat + offset) * beatWidth;
         // 把音符放在所佔拍格的中央，長音的增時線各佔一拍。
         const x = centerOf(Math.min(note.quarters, 1) / 2);
         const squeeze = Math.min(1, Math.min(note.quarters, 1) * beatWidth / NOTE_WIDTH);
@@ -611,7 +623,7 @@
         beat += note.quarters;
         return { note, x, squeeze, dashes, start, end: beat };
       });
-      return { left, right: left + MEASURE_WIDTH, notes };
+      return { left, right: left + measureWidth, notes };
     }
 
     function renderUnderlines(notes, y, beatLength) {
@@ -680,7 +692,10 @@
       }
     }
 
-    function renderRows(measures, complete, edits = new Set(), editor = null) {
+    function renderRows(measures, complete, {
+      edits = new Set(), editor = null, measuresPerRow = DEFAULT_MEASURES_PER_ROW
+    } = {}) {
+      const measureWidth = (SCORE_WIDTH - 2 * SCORE_MARGIN) / measuresPerRow;
       const rows = [];
       let nextNoteIndex = 0;
       let above = 0;
@@ -696,20 +711,20 @@
       const y = 64 + 8 * above;
       const slurY = y - 38 - 8 * Math.max(above - 1, 0);
       const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
-      for (let offset = 0; offset < measures.length; offset += MEASURES_PER_ROW) {
-        const group = measures.slice(offset, offset + MEASURES_PER_ROW);
+      for (let offset = 0; offset < measures.length; offset += measuresPerRow) {
+        const group = measures.slice(offset, offset + measuresPerRow);
         const row = {
           notes: [],
           height: tieY + 14,
           slurY,
           tieY,
-          right: SCORE_MARGIN + group.length * MEASURE_WIDTH,
+          right: SCORE_MARGIN + group.length * measureWidth,
           markup: svgLine(SCORE_MARGIN, y - 28, SCORE_MARGIN, y + 17, 1.8)
         };
 
         group.forEach((measure, column) => {
           const alignPickup = offset === 0 && column === 0;
-          const placed = placeMeasure(measure, column, alignPickup);
+          const placed = placeMeasure(measure, column, alignPickup, measureWidth);
           if (measure.meterChange) {
             row.markup += `<text x="${placed.left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
           }
@@ -805,7 +820,7 @@
         const { jsPDF } = window.jspdf ?? {};
         if (!jsPDF) throw new Error("PDF 元件載入失敗。請重新整理後再試。");
         const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; 4 measures per row; 1.5x row spacing` });
+        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${ROW_SPACING}x row spacing` });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
           const { image, height } = await rasterizePage(composeSvg(header, rows), rows);
