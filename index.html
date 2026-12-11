@@ -649,12 +649,13 @@
       try {
         const { jsPDF } = window.jspdf ?? {};
         if (!jsPDF) throw new Error("PDF 元件載入失敗。請重新整理後再試。");
-        const pdf = new jsPDF("p", "mm", "a4");
+        const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
           const { image, height } = await rasterizePage(composeSvg(header, rows), rows);
           if (index) pdf.addPage();
-          pdf.addImage(image, "PNG", PRINT_MARGIN, PRINT_MARGIN, PRINT_WIDTH, height * PRINT_WIDTH / SCORE_WIDTH);
+          const printHeight = height * PRINT_WIDTH / SCORE_WIDTH;
+          pdf.addImage(image, "PNG", PRINT_MARGIN, PRINT_MARGIN, PRINT_WIDTH, printHeight, undefined, "FAST");
         }
         const filename = score.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "簡譜樂譜";
         pdf.save(`${filename}_簡譜.pdf`);
