@@ -142,6 +142,8 @@
       font-size: 16px;
     }
     .input-hint { margin: 4px 0 12px; }
+    .harmony-option { display: flex; gap: 9px; align-items: center; font-weight: 620; }
+    .harmony-option input { width: 18px; height: 18px; accent-color: var(--accent); }
     .form-actions { margin-top: 16px; }
     .btn-pdf { display: none; }
     .status-bar, .error-box { margin-top: 16px; font-size: .94rem; }
@@ -183,7 +185,7 @@
   <div class="site-shell">
     <header class="site-header">
       <div class="brand"><span class="brand-icon" aria-hidden="true">♫</span><span>簡譜工作室</span></div>
-      <p class="layout-version">版面 v5</p>
+      <p class="layout-version">版面 v6</p>
     </header>
 
     <main>
@@ -228,6 +230,8 @@
               <input type="number" id="measureCountInput" class="text-input" min="1" step="1" aria-describedby="measureCountHint">
             </div>
             <p class="input-hint" id="measureCountHint">用來比對辨識結果。反覆段只計一次。</p>
+            <label class="harmony-option"><input type="checkbox" id="includeHarmonyInput" aria-describedby="harmonyHint"> 辨識副旋律</label>
+            <p class="input-hint" id="harmonyHint">勾選後把原譜的其他聲部排在主旋律下方。</p>
             <div class="form-actions">
               <button type="button" class="btn" id="convertBtn" onclick="startConvert()" disabled>開始轉換</button>
             </div>
@@ -265,7 +269,7 @@
     const DEFAULT_MEASURES_PER_ROW = 4;
     const NOTE_PADDING = 10;
     const ROW_SPACING = 1.5;
-    const LAYOUT_VERSION = "v5";
+    const LAYOUT_VERSION = "v6";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -275,6 +279,7 @@
     const arrangerInput = document.getElementById("arrangerInput");
     const measuresPerRowInput = document.getElementById("measuresPerRowInput");
     const measureCountInput = document.getElementById("measureCountInput");
+    const includeHarmonyInput = document.getElementById("includeHarmonyInput");
     const convertBtn = document.getElementById("convertBtn");
     const pdfBtn = document.getElementById("downloadPdfBtn");
     const statusBar = document.getElementById("statusBar");
@@ -293,6 +298,7 @@
     let exporting = false;
     let editingSlurs = false;
     let slurStartIndex = null;
+    let slurStartVoice = null;
     const slurEdits = new Set();
 
     dropZone.addEventListener("click", () => fileInput.click());
@@ -339,8 +345,11 @@
       const note = target.closest("[data-note-index]");
       if (!note) return;
       const index = Number(note.dataset.noteIndex);
-      if (slurStartIndex === null) slurStartIndex = index;
-      else {
+      const voice = note.dataset.voiceIndex;
+      if (slurStartIndex === null || slurStartVoice !== voice) {
+        slurStartIndex = index;
+        slurStartVoice = voice;
+      } else {
         toggleSlurPair(slurEdits, slurStartIndex, index);
         slurStartIndex = null;
       }
@@ -371,6 +380,7 @@
       conversion = null;
       currentImage = null;
       clearResult();
+      includeHarmonyInput.disabled = false;
       preview.style.display = "none";
       convertBtn.disabled = true;
       measureCountInput.value = "";
@@ -424,10 +434,12 @@
       statusBar.textContent = "正在辨識五線譜，請稍候…";
 
       try {
+        const includeHarmony = includeHarmonyInput.checked === true;
+        includeHarmonyInput.disabled = true;
         const response = await fetch(WORKER_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(currentImage),
+          body: JSON.stringify({ ...currentImage, includeHarmony }),
           signal: request.signal
         });
         const result = await response.json().catch(() => null);
@@ -438,6 +450,7 @@
         }
 
         currentScore = normalizeScore(extractScore(result));
+        if (includeHarmony && !currentScore.voiceLabels.length) throw new Error("辨識服務未回傳聲部標示。請重新轉換。");
         document.getElementById("usedModelBadge").textContent =
           result.resolvedModel || result.modelVersion || "未回報";
         document.getElementById("genTimestamp").textContent =
@@ -453,6 +466,7 @@
         if (conversion === request) {
           conversion = null;
           convertBtn.disabled = false;
+          includeHarmonyInput.disabled = false;
         }
       }
     }
@@ -550,6 +564,24 @@
       throw new Error(`時值超出目前可排版的範圍（${text}）。`);
     }
 
+    function parsePitch(pitchValue, octaveValue, accidentalValue) {
+      const pitchText = String(pitchValue ?? "").trim();
+      const match = pitchText.match(/^([^0-9]*)([0-7])([^0-9]*)$/u);
+      if (!match || (match[1].trim() && match[3].trim())) {
+        throw new Error(`簡譜音級無法辨識（${pitchText || "空白"}）。`);
+      }
+      const pitch = Number(match[2]);
+      const pitchAccidental = readAccidental(match[1].trim() || match[3].trim());
+      const separateAccidental = readAccidental(accidentalValue);
+      if (pitchAccidental && separateAccidental && pitchAccidental !== separateAccidental) {
+        throw new Error("音級與獨立欄位的升降記號不一致。");
+      }
+      const accidental = separateAccidental || pitchAccidental;
+      const octave = readInteger(octaveValue === "" ? 0 : octaveValue ?? 0, "八度", -8, 8);
+      if (pitch === 0 && (octave || accidental)) throw new Error("休止符不能帶八度或升降記號。");
+      return { pitch, accidental, octave };
+    }
+
     function parseNoteToken(token) {
       let pitchValue, octaveValue, durationValue, dotValue, accidentalValue;
       if (isRecord(token)) {
@@ -566,25 +598,16 @@
         throw new Error("音符格式無效。");
       }
 
-      const pitchText = String(pitchValue ?? "").trim();
-      const match = pitchText.match(/^([^0-9]*)([0-7])([^0-9]*)$/u);
-      if (!match || (match[1].trim() && match[3].trim())) {
-        throw new Error(`簡譜音級無法辨識（${pitchText || "空白"}）。`);
-      }
-      const pitch = Number(match[2]);
-      const pitchAccidental = readAccidental(match[1].trim() || match[3].trim());
-      const separateAccidental = readAccidental(accidentalValue);
-      if (pitchAccidental && separateAccidental && pitchAccidental !== separateAccidental) {
-        throw new Error("音級與獨立欄位的升降記號不一致。");
-      }
-      const accidental = separateAccidental || pitchAccidental;
-      const octave = readInteger(octaveValue === "" ? 0 : octaveValue ?? 0, "八度", -8, 8);
-      if (pitch === 0 && (octave || accidental)) {
-        throw new Error("休止符不能帶八度或升降記號。");
-      }
+      const primary = parsePitch(pitchValue, octaveValue, accidentalValue);
       const timing = readDuration(durationValue === "" ? 1 : durationValue, dotValue);
-      const note = { pitch, accidental, octave, ...timing };
-      if (pitch && isRecord(token)) {
+      const note = { ...primary, ...timing };
+      if (isRecord(token) && token.chord != null) {
+        if (!Array.isArray(token.chord) || !primary.pitch) throw new Error("雙音資料無效。");
+        const chord = token.chord.map(tone => parsePitch(tone?.pitch, tone?.octave, tone?.accidental));
+        if (chord.some(tone => !tone.pitch)) throw new Error("雙音不能包含休止符。");
+        if (chord.length) note.chord = chord;
+      }
+      if (primary.pitch && isRecord(token)) {
         for (const mark of ["slurStart", "slurEnd", "tieToNext"]) {
           if (token[mark] === true) note[mark] = true;
         }
@@ -602,6 +625,8 @@
       const meter = readMeter(data.timeSignature ?? data.meter);
       const expectedCount = data.expectedMeasureCount == null ? null
         : readInteger(data.expectedMeasureCount, "回傳的預計小節數", 1);
+      const voiceLabels = Array.isArray(data.voiceLabels) ? data.voiceLabels.map(label => String(label).trim()) : [];
+      const beatsOf = notes => notes.reduce((sum, note) => sum + note.quarters, 0);
       let activeMeter = meter;
       const measures = rawMeasures.map((measure, index) => {
         const fields = isRecord(measure) ? measure : {};
@@ -615,22 +640,30 @@
         const newMeter = readMeter(fields.timeSignature ?? fields.meter);
         const meterChange = newMeter && newMeter.text !== activeMeter?.text ? newMeter.text : "";
         activeMeter = newMeter ?? activeMeter;
-        const notes = rawNotes.map((token, noteIndex) => {
-          try {
-            return parseNoteToken(token);
-          } catch (error) {
-            throw new Error(`第 ${label} 小節第 ${noteIndex + 1} 個音符：${error.message}`);
-          }
+        function readVoice(raw, voiceLabel = "") {
+          if (!Array.isArray(raw)) return [];
+          return raw.map((token, noteIndex) => {
+            try {
+              return parseNoteToken(token);
+            } catch (error) {
+              throw new Error(`第 ${label} 小節${voiceLabel ? ` ${voiceLabel} 聲部` : ""}第 ${noteIndex + 1} 個音符：${error.message}`);
+            }
+          });
+        }
+        const notes = readVoice(rawNotes, voiceLabels[0]);
+        const parts = voiceLabels.slice(1).map((voiceLabel, index) => {
+          const notes = readVoice(fields.parts?.[index], voiceLabel);
+          return { notes, quarters: beatsOf(notes) };
         });
-        const quarters = notes.reduce((sum, note) => sum + note.quarters, 0);
+        const quarters = beatsOf(notes);
         const partial = fields.pickup === true || fields.implicit === true || fields.isPartial === true || number === 0;
-        return { number, label, notes, quarters, meter: activeMeter, meterChange, partial };
+        return { number, label, notes, parts, quarters, meter: activeMeter, meterChange, partial };
       });
 
       return {
         title: typeof data.title === "string" && data.title.trim() ? data.title.trim() : "簡譜樂譜",
         key: typeof data.key === "string" ? data.key.trim() : "",
-        meter, measures, expectedCount, incomplete: data.complete === false
+        meter, measures, expectedCount, voiceLabels, incomplete: data.complete === false
       };
     }
 
@@ -661,6 +694,13 @@
       const pickup = first.meter && first.quarters < first.meter.quarters;
       let uncheckedMeters = 0;
       score.measures.forEach((measure, index) => {
+        for (const [part, voice] of measure.parts.entries()) {
+          const label = score.voiceLabels[part + 1];
+          if (!voice.notes.length) errors.push(`第 ${measure.label} 小節缺少 ${label} 聲部。`);
+          else if (voice.quarters !== measure.quarters) {
+            errors.push(`第 ${measure.label} 小節 ${label} 聲部時值為 ${voice.quarters} 拍，主旋律為 ${measure.quarters} 拍。`);
+          }
+        }
         if (!measure.meter) {
           uncheckedMeters++;
           return;
@@ -699,8 +739,10 @@
       else if (currentScore.expectedCount !== null) status = `已辨識 ${count} 小節，符合服務預計數。可輸入原譜小節數再核對。`;
       else status = `已辨識 ${count} 小節。可輸入原譜小節數核對完整性。`;
 
-      const layout = { edits: slurEdits, measuresPerRow: currentMeasuresPerRow };
+      const layout = { edits: slurEdits, measuresPerRow: currentMeasuresPerRow, voiceLabels: currentScore.voiceLabels };
       const rows = renderRows(currentScore.measures, errors.length === 0, layout);
+      if (currentScore.voiceLabels.length > 1) notes.push(`已排入聲部 ${currentScore.voiceLabels.join("、")}。`);
+      else if (currentScore.voiceLabels.length === 1) notes.push("辨識結果只有一個聲部。");
       if (rows[0].scoreWidth > SCORE_WIDTH) notes.push("短音符較密集，可左右滑動預覽。");
       statusBar.textContent = [status, ...notes].join(" ");
       showError(errors.join("\n"));
@@ -711,7 +753,7 @@
       slurEditBtn.setAttribute("aria-pressed", String(editingSlurs));
       slurEditHint.textContent = !editingSlurs ? "" : slurStartIndex === null
         ? "點選連奏弧的一端。選取既有弧線的兩端可移除。"
-        : "再點選另一端的音符。";
+        : "再點選同一聲部另一端的音符。";
       currentPages = errors.length ? [] : paginateRows(rows);
       sheet.style.display = "block";
       pdfBtn.style.display = currentPages.length ? "inline-block" : "none";
@@ -756,7 +798,7 @@
       return note.duration < 1 ? -Math.log2(note.duration) : 0;
     }
 
-    function renderNote(note, x, y) {
+    function renderTone(note, x, y) {
       const underlines = noteUnderlines(note);
       let svg = `<text x="${x}" y="${y}" font-size="28" font-weight="bold" text-anchor="middle">${note.pitch}</text>`;
       if (note.accidental) {
@@ -771,13 +813,24 @@
       return svg;
     }
 
-    function measureTiming(measure, alignPickup) {
-      const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters);
+    const CHORD_STEP = 46;
+
+    function chordToneOffset(note) {
+      return note.chord?.length ? note.chord.length * CHORD_STEP : 0;
+    }
+
+    function renderNote(note, x, y) {
+      return renderTone(note, x, y) + (note.chord ?? []).map((tone, index) =>
+        renderTone({ ...tone, duration: 1, dots: 0 }, x, y - (index + 1) * CHORD_STEP)).join("");
+    }
+
+    function measureTiming(measure, alignPickup, aligned = false, span = Math.max(measure.meter?.quarters ?? 0, measure.quarters)) {
       let beat = alignPickup ? span - measure.quarters : 0;
       const notes = measure.notes.map(note => {
-        const center = beat + Math.min(note.quarters, 1) / 2;
+        const offset = aligned ? 0.25 : Math.min(note.quarters, 1) / 2;
+        const center = beat + offset;
         const dashes = Array.from({ length: Math.max(0, note.duration - 1) }, (_, index) =>
-          beat + index + 1.5
+          beat + index + 1 + offset
         );
         const start = beat;
         beat += note.quarters;
@@ -788,9 +841,10 @@
 
     // 音符字形固定大小。小節的最小寬度由拍點、升降記號和附點決定。
     function minimumMeasureWidth({ span, notes }) {
+      if (!notes.length) return 0;
       const glyphs = notes.flatMap(({ note, center, dashes }) => [{
         center,
-        left: note.accidental ? 28 : NOTE_HALF_WIDTH,
+        left: note.accidental || note.chord?.some(tone => tone.accidental) ? 28 : NOTE_HALF_WIDTH,
         right: note.dots ? 16 + 7 * (note.dots - 1) : NOTE_HALF_WIDTH
       }, ...dashes.map(center => ({ center, left: NOTE_HALF_WIDTH, right: NOTE_HALF_WIDTH }))]);
       const first = glyphs[0];
@@ -843,8 +897,9 @@
 
     function renderConnections(rows, edits) {
       const notes = rows.flatMap((row, rowIndex) => row.notes.map(placed => ({ ...placed, rowIndex })));
-      const openSlurs = [];
+      const byIndex = new Map(notes.map(placed => [placed.noteIndex, placed]));
       const editedPairs = new Set(edits);
+
       function draw(start, end, kind) {
         const tie = kind === "tie";
         for (let index = start.rowIndex; index <= end.rowIndex; index++) {
@@ -852,98 +907,139 @@
           const left = index === start.rowIndex ? start.x : SCORE_MARGIN + 3;
           const right = index === end.rowIndex ? end.x : row.right - 3;
           if (left >= right) continue;
-          const y = tie ? row.tieY : row.slurY;
+          const lane = row.lanes[start.lane];
+          const y = tie ? lane.tieY : lane.slurY;
           const bend = tie ? 8 : -11;
           const width = right - left;
           row.markup += `<path class="${kind}" d="M ${left} ${y} C ${left + width * 0.22} ${y + bend} ${right - width * 0.22} ${y + bend} ${right} ${y}" fill="none" stroke="#111" stroke-width="1.5"/>`;
         }
       }
 
-      // 還原記號與沒有升降記號的音級代表相同音高。
       const accidental = note => note.accidental === "♮" ? "" : note.accidental;
-      notes.forEach((placed, index) => {
-        const { note } = placed;
-        if (note.slurEnd && openSlurs.length) {
-          const start = openSlurs.pop();
-          if (!editedPairs.delete(`${start}:${index}`)) draw(notes[start], placed, "slur");
-        }
-        if (note.slurStart) openSlurs.push(index);
-
-        const next = notes[index + 1];
-        if (note.tieToNext && next?.note.pitch === note.pitch && next.note.octave === note.octave
-          && accidental(next.note) === accidental(note)) {
-          draw(placed, next, "tie");
-        }
-      });
+      for (const [lane] of rows[0].lanes.entries()) {
+        const voice = notes.filter(note => note.lane === lane);
+        const openSlurs = [];
+        voice.forEach((placed, index) => {
+          const { note } = placed;
+          if (note.slurEnd && openSlurs.length) {
+            const start = openSlurs.pop();
+            if (!editedPairs.delete(`${start.noteIndex}:${placed.noteIndex}`)) draw(start, placed, "slur");
+          }
+          if (note.slurStart) openSlurs.push(placed);
+          const next = voice[index + 1];
+          if (note.tieToNext && next?.note.pitch === note.pitch && next.note.octave === note.octave
+            && accidental(next.note) === accidental(note)) {
+            draw(placed, next, "tie");
+          }
+        });
+      }
       for (const pair of editedPairs) {
-        const [start, end] = pair.split(":").map(Number);
-        if (notes[start]?.note.pitch && notes[end]?.note.pitch) draw(notes[start], notes[end], "slur");
+        const [a, b] = pair.split(":").map(index => byIndex.get(Number(index)));
+        if (a?.note.pitch && b?.note.pitch && a.lane === b.lane) draw(a, b, "slur");
       }
     }
 
+    function voiceLanes(bars, voiceCount) {
+      const metrics = Array.from({ length: voiceCount }, () => ({ above: 0, below: 0, underlines: 0 }));
+      for (const voices of bars) {
+        voices.forEach((voice, index) => {
+          const lane = metrics[index];
+          for (const { note } of voice.notes) {
+            lane.above = Math.max(lane.above, 8 * Math.max(note.octave, 0));
+            for (const [level, tone] of (note.chord ?? []).entries()) {
+              lane.above = Math.max(lane.above, (level + 1) * CHORD_STEP + 8 * Math.max(tone.octave, 0));
+            }
+            lane.below = Math.max(lane.below, -note.octave);
+            lane.underlines = Math.max(lane.underlines, noteUnderlines(note));
+          }
+        });
+      }
+      let bottom = 0;
+      const lanes = metrics.map(({ above, below, underlines }, index) => {
+        const y = bottom + (index === 0 ? 64 : index === 2 ? 51 : 43) + above;
+        const slurY = y - 38 - Math.max(above - 8, 0);
+        const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
+        bottom = tieY + (index === voiceCount - 1 ? 14 : 0);
+        return { y, slurY, tieY };
+      });
+      return { lanes, height: bottom };
+    }
+
     function renderRows(measures, complete, {
-      edits = new Set(), editor = null, measuresPerRow = DEFAULT_MEASURES_PER_ROW
+      edits = new Set(), editor = null, measuresPerRow = DEFAULT_MEASURES_PER_ROW, voiceLabels = []
     } = {}) {
       const columns = Math.min(measuresPerRow, Math.max(DEFAULT_MEASURES_PER_ROW, measures.length));
-      const timings = measures.map((measure, index) => measureTiming(measure, index === 0));
-      const measureWidth = timings.reduce((width, timing) => Math.max(width, minimumMeasureWidth(timing)),
+      const voiceCount = voiceLabels.length || 1;
+      const aligned = voiceCount > 1;
+      const timings = measures.map((measure, index) => {
+        const parts = measure.parts ?? [];
+        const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters, ...parts.map(part => part.quarters));
+        return [measure, ...parts].map(voice => measureTiming(voice, index === 0, aligned, span));
+      });
+      const measureWidth = timings.reduce((width, voices) => Math.max(width, ...voices.map(minimumMeasureWidth)),
         (SCORE_WIDTH - 2 * SCORE_MARGIN) / columns);
       const scoreWidth = 2 * SCORE_MARGIN + columns * measureWidth;
+      const { lanes, height } = voiceLanes(timings, voiceCount);
+      const lineTop = lanes[0].y - 28 - Math.max(0, lanes[0].y - 64);
+      const lineBottom = lanes[lanes.length - 1].y + 17;
       const rows = [];
       let nextNoteIndex = 0;
-      let above = 0;
-      let below = 0;
-      let underlines = 0;
-      for (const measure of measures) {
-        for (const note of measure.notes) {
-          above = Math.max(above, note.octave);
-          below = Math.max(below, -note.octave);
-          underlines = Math.max(underlines, noteUnderlines(note));
-        }
-      }
-      const y = 64 + 8 * above;
-      const slurY = y - 38 - 8 * Math.max(above - 1, 0);
-      const tieY = y + Math.max(23, 18 + 5 * underlines + 8 * Math.max(below - 1, 0));
+
       for (let offset = 0; offset < measures.length; offset += measuresPerRow) {
         const group = measures.slice(offset, offset + measuresPerRow);
         const row = {
-          notes: [],
-          height: tieY + 14,
-          slurY,
-          tieY,
-          scoreWidth,
+          notes: [], height, lanes, scoreWidth,
           right: SCORE_MARGIN + group.length * measureWidth,
-          markup: svgLine(SCORE_MARGIN, y - 28, SCORE_MARGIN, y + 17, 1.8)
+          markup: svgLine(SCORE_MARGIN, lineTop, SCORE_MARGIN, lineBottom, 1.8)
         };
 
+        if (aligned) {
+          lanes.forEach(({ y }, index) => {
+            const label = voiceLabels[index];
+            const size = Math.min(13, 31 / [...label].length);
+            row.markup += `<text x="28" y="${y - 1}" font-size="${size}" text-anchor="end" fill="#475569">${escapeSvgText(label)}</text>`;
+          });
+          if (lanes.length === 4) {
+            const separator = lanes[1].tieY + 9;
+            row.markup += svgLine(SCORE_MARGIN, separator, row.right, separator, 0.5);
+          }
+        }
+
         group.forEach((measure, column) => {
-          const placed = placeMeasure(timings[offset + column], column, measureWidth);
+          const left = SCORE_MARGIN + column * measureWidth;
+          const right = left + measureWidth;
           if (measure.meterChange) {
-            row.markup += `<text x="${placed.left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
+            row.markup += `<text x="${left + 5}" y="13" font-size="14">${measure.meterChange}</text>`;
           }
 
-          for (const [index, { note, x, dashes }] of placed.notes.entries()) {
-            const noteIndex = nextNoteIndex++;
-            const target = editor && note.pitch;
-            const attributes = target
-              ? ` class="note-target" data-note-index="${noteIndex}" role="button" tabindex="0" aria-pressed="${editor.selected === noteIndex}" aria-label="第 ${measure.label} 小節第 ${index + 1} 個音符"` : "";
-            let hitbox = "";
-            if (target) {
-              const left = Math.max(-20, ((placed.notes[index - 1]?.x ?? placed.left) - x) / 2);
-              const right = Math.min(20, ((placed.notes[index + 1]?.x ?? placed.right) - x) / 2);
-              hitbox = `<rect x="${left}" y="${y - 29}" width="${right - left}" height="50" rx="4" fill="transparent"/>`;
+          timings[offset + column].forEach((timing, lane) => {
+            const placed = placeMeasure(timing, column, measureWidth);
+            const { y } = lanes[lane];
+            for (const [index, { note, x, dashes }] of placed.notes.entries()) {
+              const noteIndex = nextNoteIndex++;
+              row.notes.push({ note, x, noteIndex, lane });
+              const target = editor && note.pitch;
+              const voice = aligned ? ` ${escapeSvgText(voiceLabels[lane])} 聲部` : "";
+              const attributes = target
+                ? ` class="note-target" data-note-index="${noteIndex}" data-voice-index="${lane}" role="button" tabindex="0" aria-pressed="${editor.selected === noteIndex}" aria-label="第 ${measure.label} 小節${voice}第 ${index + 1} 個音符"` : "";
+              let hitbox = "";
+              if (target) {
+                const leftHit = Math.max(-20, ((placed.notes[index - 1]?.x ?? left) - x) / 2);
+                const rightHit = Math.min(20, ((placed.notes[index + 1]?.x ?? right) - x) / 2);
+                const extra = chordToneOffset(note);
+                hitbox = `<rect x="${leftHit}" y="${y - 29 - extra}" width="${rightHit - leftHit}" height="${50 + extra}" rx="4" fill="transparent"/>`;
+              }
+              row.markup += `<g${attributes} transform="translate(${x} 0)">${hitbox}${renderNote(note, 0, y)}</g>`;
+              for (const dash of dashes) {
+                row.markup += `<text x="${dash}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
+              }
             }
-            row.markup += `<g${attributes} transform="translate(${x} 0)">${hitbox}${renderNote(note, 0, y)}</g>`;
-            for (const dash of dashes) {
-              row.markup += `<text x="${dash}" y="${y - 3}" font-size="26" text-anchor="middle">–</text>`;
-            }
-          }
-          row.notes.push(...placed.notes);
-          row.markup += renderUnderlines(placed.notes, y, measure.meter?.beatLength ?? 1);
+            row.markup += renderUnderlines(placed.notes, y, measure.meter?.beatLength ?? 1);
+          });
 
           const last = offset + column === measures.length - 1;
-          if (last && complete) row.markup += svgLine(placed.right - 6, y - 28, placed.right - 6, y + 17, 1.4);
-          row.markup += svgLine(placed.right, y - 28, placed.right, y + 17, last && complete ? 4 : 1.8);
+          if (last && complete) row.markup += svgLine(right - 6, lineTop, right - 6, lineBottom, 1.4);
+          row.markup += svgLine(right, lineTop, right, lineBottom, last && complete ? 4 : 1.8);
         });
         rows.push(row);
       }
@@ -1029,8 +1125,8 @@
           const rows = pages[index];
           const { image, aspect } = await rasterizePage(header, rows);
           if (index) pdf.addPage();
-          const printHeight = aspect * PRINT_WIDTH;
-          pdf.addImage(image, "PNG", PRINT_MARGIN, PRINT_MARGIN, PRINT_WIDTH, printHeight, undefined, "FAST");
+          const printWidth = Math.min(PRINT_WIDTH, (A4_HEIGHT - 2 * PRINT_MARGIN) / aspect);
+          pdf.addImage(image, "PNG", (A4_WIDTH - printWidth) / 2, PRINT_MARGIN, printWidth, aspect * printWidth, undefined, "FAST");
         }
         const filename = score.title.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").trim() || "簡譜樂譜";
         pdf.save(`${filename}_簡譜_${LAYOUT_VERSION}.pdf`);
