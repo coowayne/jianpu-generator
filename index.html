@@ -439,12 +439,12 @@
         const response = await fetch(WORKER_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...currentImage, includeHarmony }),
+          body: JSON.stringify({ ...currentImage, includeHarmony, streamResponse: includeHarmony }),
           signal: request.signal
         });
         const result = await response.json().catch(() => null);
         if (conversion !== request) return;
-        if (!response.ok) {
+        if (!response.ok || result?.error) {
           const detail = result?.details ?? result?.error?.message ?? result?.error;
           throw new Error(typeof detail === "string" ? detail : `HTTP ${response.status}`);
         }
