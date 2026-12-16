@@ -185,7 +185,7 @@
   <div class="site-shell">
     <header class="site-header">
       <div class="brand"><span class="brand-icon" aria-hidden="true">♫</span><span>簡譜工作室</span></div>
-      <p class="layout-version">版面 v6</p>
+      <p class="layout-version">版面 v7</p>
     </header>
 
     <main>
@@ -269,7 +269,8 @@
     const DEFAULT_MEASURES_PER_ROW = 4;
     const NOTE_PADDING = 10;
     const ROW_SPACING = 1.5;
-    const LAYOUT_VERSION = "v6";
+    const COMPACT_ROW_SPACING = 1 + (ROW_SPACING - 1) / 2;
+    const LAYOUT_VERSION = "v7";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -976,6 +977,9 @@
         const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters, ...parts.map(part => part.quarters));
         return [measure, ...parts].map(voice => measureTiming(voice, index === 0, aligned, span));
       });
+      const hasStackedNotes = timings.some(voices =>
+        voices.some(({ notes }) => notes.some(({ note }) => note.chord?.length)));
+      const spacing = aligned || hasStackedNotes ? COMPACT_ROW_SPACING : ROW_SPACING;
       const measureWidth = timings.reduce((width, voices) => Math.max(width, ...voices.map(minimumMeasureWidth)),
         (SCORE_WIDTH - 2 * SCORE_MARGIN) / columns);
       const scoreWidth = 2 * SCORE_MARGIN + columns * measureWidth;
@@ -988,7 +992,7 @@
       for (let offset = 0; offset < measures.length; offset += measuresPerRow) {
         const group = measures.slice(offset, offset + measuresPerRow);
         const row = {
-          notes: [], height, lanes, scoreWidth,
+          notes: [], height, lanes, scoreWidth, spacing,
           right: SCORE_MARGIN + group.length * measureWidth,
           markup: svgLine(SCORE_MARGIN, lineTop, SCORE_MARGIN, lineBottom, 1.8)
         };
@@ -1051,7 +1055,7 @@
       let height = HEADER_HEIGHT;
       const positions = rows.map((row, index) => {
         const y = height;
-        height += index === rows.length - 1 ? row.height : row.height * ROW_SPACING;
+        height += index === rows.length - 1 ? row.height : row.height * row.spacing;
         return y;
       });
       return { height: Math.ceil(height), positions };
@@ -1120,7 +1124,8 @@
         const { jsPDF } = window.jspdf ?? {};
         if (!jsPDF) throw new Error("PDF 元件載入失敗。請重新整理後再試。");
         const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${ROW_SPACING}x row spacing` });
+        const { spacing } = pages[0][0];
+        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${spacing}x row spacing` });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
           const { image, aspect } = await rasterizePage(header, rows);
