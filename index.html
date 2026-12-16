@@ -185,7 +185,7 @@
   <div class="site-shell">
     <header class="site-header">
       <div class="brand"><span class="brand-icon" aria-hidden="true">♫</span><span>簡譜工作室</span></div>
-      <p class="layout-version">版面 v6</p>
+      <p class="layout-version">版面 v7</p>
     </header>
 
     <main>
@@ -231,7 +231,7 @@
             </div>
             <p class="input-hint" id="measureCountHint">用來比對辨識結果。反覆段只計一次。</p>
             <label class="harmony-option"><input type="checkbox" id="includeHarmonyInput" aria-describedby="harmonyHint"> 辨識副旋律</label>
-            <p class="input-hint" id="harmonyHint">勾選後把原譜的其他聲部排在主旋律下方。</p>
+            <p class="input-hint" id="harmonyHint">勾選後會辨識並排入其他聲部，支援的合唱譜會校驗副聲部音高。</p>
             <div class="form-actions">
               <button type="button" class="btn" id="convertBtn" onclick="startConvert()" disabled>開始轉換</button>
             </div>
@@ -260,6 +260,7 @@
     </main>
   </div>
 
+  <script src="pitch-verification.js"></script>
   <script>
     const WORKER_URL = "https://jianpu-omr-api.wandering-poetry-ecb7.workers.dev";
     const SCORE_WIDTH = 1080;
@@ -269,7 +270,8 @@
     const DEFAULT_MEASURES_PER_ROW = 4;
     const NOTE_PADDING = 10;
     const ROW_SPACING = 1.5;
-    const LAYOUT_VERSION = "v6";
+    const COMPACT_ROW_SPACING = 1 + (ROW_SPACING - 1) / 2;
+    const LAYOUT_VERSION = "v7";
 
     const dropZone = document.getElementById("dropZone");
     const fileInput = document.getElementById("fileInput");
@@ -290,6 +292,7 @@
     const slurEditHint = document.getElementById("slurEditHint");
 
     let currentImage = null;
+    let currentSourceCanvas = null;
     let currentScore = null;
     let currentPages = [];
     let currentMeasuresPerRow = DEFAULT_MEASURES_PER_ROW;
@@ -379,6 +382,7 @@
       conversion?.abort();
       conversion = null;
       currentImage = null;
+      currentSourceCanvas = null;
       clearResult();
       includeHarmonyInput.disabled = false;
       preview.style.display = "none";
@@ -405,6 +409,7 @@
         const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
 
         currentImage = { imageBase64: dataUrl.split(",")[1], mimeType: "image/jpeg" };
+        currentSourceCanvas = canvas;
         imagePreview.src = dataUrl;
         preview.style.display = "block";
         convertBtn.disabled = false;
@@ -449,10 +454,22 @@
           throw new Error(typeof detail === "string" ? detail : `HTTP ${response.status}`);
         }
 
-        currentScore = normalizeScore(extractScore(result));
-        if (includeHarmony && !currentScore.voiceLabels.length) throw new Error("辨識服務未回傳聲部標示。請重新轉換。");
-        document.getElementById("usedModelBadge").textContent =
-          result.resolvedModel || result.modelVersion || "未回報";
+        const score = normalizeScore(extractScore(result));
+        if (includeHarmony && !score.voiceLabels.length) throw new Error("辨識服務未回傳聲部標示。請重新轉換。");
+        const model = result.resolvedModel || result.modelVersion || "未回報";
+        if (includeHarmony && model === "gemini-4-neon") {
+          score.pitchVerification = null;
+          const count = measureCountInput.value ? measureCountInput.valueAsNumber : null;
+          if (!checkScore(score, count).errors.length && typeof window.verifyHarmonyPitches === "function") {
+            try {
+              score.pitchVerification = window.verifyHarmonyPitches(score, currentSourceCanvas);
+            } catch (error) {
+              console.warn("譜位校驗未完成。", error);
+            }
+          }
+        }
+        currentScore = score;
+        document.getElementById("usedModelBadge").textContent = model;
         document.getElementById("genTimestamp").textContent =
           `生成時間：${new Date().toLocaleString("zh-TW")}`;
         updateResult();
@@ -743,6 +760,12 @@
       const rows = renderRows(currentScore.measures, errors.length === 0, layout);
       if (currentScore.voiceLabels.length > 1) notes.push(`已排入聲部 ${currentScore.voiceLabels.join("、")}。`);
       else if (currentScore.voiceLabels.length === 1) notes.push("辨識結果只有一個聲部。");
+      if (currentScore.pitchVerification !== undefined) {
+        const result = currentScore.pitchVerification;
+        notes.push(result?.checked
+          ? `副聲部譜位校驗檢查了 ${result.checked} 個音，修正 ${result.corrected} 個音。`
+          : "原譜或聲部未能可靠對齊，保留原辨識音高。");
+      }
       if (rows[0].scoreWidth > SCORE_WIDTH) notes.push("短音符較密集，可左右滑動預覽。");
       statusBar.textContent = [status, ...notes].join(" ");
       showError(errors.join("\n"));
@@ -976,6 +999,9 @@
         const span = Math.max(measure.meter?.quarters ?? 0, measure.quarters, ...parts.map(part => part.quarters));
         return [measure, ...parts].map(voice => measureTiming(voice, index === 0, aligned, span));
       });
+      const hasStackedNotes = timings.some(voices =>
+        voices.some(({ notes }) => notes.some(({ note }) => note.chord?.length)));
+      const spacing = aligned || hasStackedNotes ? COMPACT_ROW_SPACING : ROW_SPACING;
       const measureWidth = timings.reduce((width, voices) => Math.max(width, ...voices.map(minimumMeasureWidth)),
         (SCORE_WIDTH - 2 * SCORE_MARGIN) / columns);
       const scoreWidth = 2 * SCORE_MARGIN + columns * measureWidth;
@@ -988,7 +1014,7 @@
       for (let offset = 0; offset < measures.length; offset += measuresPerRow) {
         const group = measures.slice(offset, offset + measuresPerRow);
         const row = {
-          notes: [], height, lanes, scoreWidth,
+          notes: [], height, lanes, scoreWidth, spacing,
           right: SCORE_MARGIN + group.length * measureWidth,
           markup: svgLine(SCORE_MARGIN, lineTop, SCORE_MARGIN, lineBottom, 1.8)
         };
@@ -1051,7 +1077,7 @@
       let height = HEADER_HEIGHT;
       const positions = rows.map((row, index) => {
         const y = height;
-        height += index === rows.length - 1 ? row.height : row.height * ROW_SPACING;
+        height += index === rows.length - 1 ? row.height : row.height * row.spacing;
         return y;
       });
       return { height: Math.ceil(height), positions };
@@ -1120,7 +1146,8 @@
         const { jsPDF } = window.jspdf ?? {};
         if (!jsPDF) throw new Error("PDF 元件載入失敗。請重新整理後再試。");
         const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4", compress: true });
-        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${ROW_SPACING}x row spacing` });
+        const { spacing } = pages[0][0];
+        pdf.setProperties({ title: score.title, subject: `Jianpu layout ${LAYOUT_VERSION}; ${currentMeasuresPerRow} measures per row; ${spacing}x row spacing` });
         for (let index = 0; index < pages.length; index++) {
           const rows = pages[index];
           const { image, aspect } = await rasterizePage(header, rows);
