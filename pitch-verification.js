@@ -129,7 +129,125 @@
     return false;
   }
 
+  // Sample the local symbol at subpixel positions. The staff spacing sets the
+  // scale, so neighboring heads can be tested independently even when their ink touches.
+  function inspectHead(ink, x, y, gap, onLine) {
+    const sample = (dx, dy) => {
+      const px = x + dx * gap;
+      const py = y + dy * gap;
+      const left = Math.floor(px);
+      const top = Math.floor(py);
+      const fx = px - left;
+      const fy = py - top;
+      const a = ink.at(left, top) * (1 - fx) + ink.at(left + 1, top) * fx;
+      const b = ink.at(left, top + 1) * (1 - fx) + ink.at(left + 1, top + 1) * fx;
+      return (a * (1 - fy) + b * fy) / 255;
+    };
+    const core = (sample(-.2, -.16) + sample(.16, -.16)
+      + sample(-.16, .16) + sample(.2, .16)) / 4;
+    if (core >= .86) return { strength: core, hollow: false };
+
+    // Check the oval on both sides of the head and inspect the white center
+    // away from any staff or ledger line that crosses it.
+    const rims = [
+      Math.max(sample(-.24, -.36), sample(-.05, -.41), sample(.15, -.43)),
+      Math.max(sample(.24, .36), sample(.05, .41), sample(-.15, .43)),
+      Math.max(sample(-.49, .11), sample(-.46, .24)),
+      Math.max(sample(.49, -.11), sample(.46, -.24))
+    ];
+    if (core <= (onLine ? .58 : .49) && Math.min(...rims) > .62) {
+      return { strength: rims.reduce((sum, value) => sum + value, 0) / 4, hollow: true };
+    }
+    return null;
+  }
+
+  function hasLedgerLines(ink, x, staff, step) {
+    if (step >= -8 && step <= 0) return true;
+    const { top, gap } = staff;
+    const edge = step > 0 ? 0 : -8;
+    const direction = Math.sign(step - edge);
+    for (let line = edge + direction * 2; direction * (step - line) >= 0; line += direction * 2) {
+      const y = Math.round(top - line * gap / 2);
+      if (y < 2 || y >= ink.height - 2) return false;
+      const offset = Math.round(gap * .63);
+      const near = Math.round(gap * .39);
+      const reaches = side => [-1, 0, 1].some(dy => {
+        const start = Math.min(x + side * offset, x + side * near);
+        const end = Math.max(x + side * offset, x + side * near) + 1;
+        return ink.sum(start, y + dy, end, y + dy + 1) >= (end - start) * 255 * .55;
+      });
+      if (!reaches(-1) || !reaches(1)) return false;
+    }
+    return true;
+  }
+
+  function traceStems(ink, x, y, gap) {
+    const reach = Math.round(2.55 * gap);
+    const near = Math.round(.45 * gap);
+    const offset = Math.round(.98 * gap);
+    const contact = Math.max(1, Math.round(.23 * gap));
+    return {
+      up: hasStem(ink, x + 2, x + offset + 1, y - reach, y - contact),
+      down: hasStem(ink, x - offset, x - 1, y + contact, y + reach),
+      // Require a short trace right at the head as well as a longer stroke.
+      attachedUp: hasStem(ink, x + 2, x + offset + 1, y - near, y),
+      attachedDown: hasStem(ink, x - offset, x - 1, y + 1, y + near + 1)
+    };
+  }
+
   function measureHeads(ink, staff, left, right) {
+    const x0 = Math.max(12, left + 8);
+    const x1 = Math.min(ink.width - 12, right - 8);
+    const candidates = [];
+    for (let x = x0; x < x1; x++) {
+      const localStaff = staffAt(ink, staff, x);
+      if (!localStaff) continue;
+      const { top, gap } = localStaff;
+      for (let step = -12; step <= 7; step++) {
+        const y = Math.round(top - step * gap / 2);
+        if (y < 5 || y >= ink.height - 5) continue;
+        const shape = inspectHead(ink, x, y, gap, step % 2 === 0);
+        if (!shape) continue;
+        const stem = traceStems(ink, x, y, gap);
+        const up = stem.up && stem.attachedUp;
+        const down = stem.down && stem.attachedDown;
+        if ((!up && !down) || !hasLedgerLines(ink, x, localStaff, step)) continue;
+        candidates.push({ x, step, gap, up, down, ...shape });
+      }
+    }
+    const distinct = [];
+    for (const head of candidates.sort((a, b) => b.strength - a.strength)) {
+      const duplicate = distinct.find(other => other.step === head.step
+        && Math.abs(other.x - head.x) <= head.gap * .66);
+      if (!duplicate) distinct.push(head);
+      else if (Math.abs(duplicate.x - head.x) <= head.gap * .3 && duplicate.hollow === head.hollow) {
+        duplicate.up ||= head.up;
+        duplicate.down ||= head.down;
+      }
+    }
+    return distinct.sort((a, b) => a.x - b.x);
+  }
+
+  function groupHeads(heads) {
+    const groups = [];
+    for (const head of heads) {
+      const last = groups.at(-1);
+      if (last && head.x - last[0].x <= head.gap * 1.1) last.push(head);
+      else groups.push([head]);
+    }
+    return groups.map(group => {
+      const up = group.filter(head => head.up);
+      const down = group.filter(head => head.down);
+      return {
+        x: group.reduce((sum, head) => sum + head.x, 0) / group.length,
+        heads: [up.length === 1 ? up[0] : null, down.length === 1 ? down[0] : null]
+      };
+    });
+  }
+
+  // The filled-head detector supplies a second reading for clearly separated
+  // notes. It also retains the existing verifier's coverage on clean scans.
+  function measureSolidHeads(ink, staff, left, right) {
     const x0 = Math.max(4, left + 8);
     const x1 = Math.min(ink.width - 4, right - 8);
     const y0 = Math.max(3, staff[0] - 31);
@@ -183,7 +301,7 @@
     return distinct.sort((a, b) => a.x - b.x || a.y - b.y);
   }
 
-  function pairHeads(heads) {
+  function pairSolidHeads(heads) {
     const groups = [];
     for (const head of heads) {
       const last = groups.at(-1);
@@ -221,27 +339,43 @@
     return systems.map(({ upper, lower, bars }) => bars.slice(1).map((right, index) => {
       // On each system, leave room for the printed clef and signatures.
       const left = bars[index] + (index === 0 ? 7 * Math.round((lower[4] - lower[0]) / 4) : 0);
-      return [upper, lower].map(staff => pairHeads(measureHeads(ink, staff, left, right)));
+      return [upper, lower].map(staff => ({
+        columns: groupHeads(measureHeads(ink, staff, left, right)),
+        solidPairs: pairSolidHeads(measureSolidHeads(ink, staff, left, right))
+      }));
     }));
   }
 
-  function positions(notes) {
+  function soundingOnsets(notes) {
     let onset = 0;
-    return notes.map(note => {
-      const start = onset;
+    const events = [];
+    for (const note of notes) {
+      if (note.pitch) events.push({ onset, note });
       onset += note.quarters;
-      return start;
-    });
+    }
+    return events;
   }
 
-  function aligns(columns, tracks) {
-    if (columns.length < 2 || tracks.some(track => track.length !== columns.length
-      || track.some(note => !note.pitch || note.chord?.length))) return false;
-    const [upper, lower] = tracks.map(positions);
-    if (upper.some((start, index) => start !== lower[index])) return false;
+  function followsOnsets(columns, events) {
+    if (events.length < 2 || columns.length !== events.length) return false;
     const width = columns.at(-1).x - columns[0].x;
-    return width > 0 && columns.every(({ x }, index) =>
-      Math.abs((x - columns[0].x) / width - upper[index] / upper.at(-1)) < .23);
+    const duration = events.at(-1).onset - events[0].onset;
+    return width > 0 && duration > 0 && columns.every(({ x }, index) =>
+      Math.abs((x - columns[0].x) / width - (events[index].onset - events[0].onset) / duration) < .23);
+  }
+
+  function alignVoice(columns, events, track) {
+    if (!followsOnsets(columns, events)) return [];
+    return columns.flatMap(({ heads }, index) => {
+      const head = heads[track];
+      const other = heads[1 - track];
+      // A neighboring head can attach to the same stem trace in a tight
+      // cluster. Keep shared or crossed pitches unless they can be resolved.
+      if (head && other && (head === other || heads[0].step < heads[1].step)) return [];
+      const { note } = events[index];
+      if (!head || note.chord?.length || (note.duration === 2) !== head.hollow || note.duration >= 4) return [];
+      return [{ note, head }];
+    });
   }
 
   function staffPosition(note, tonic) {
@@ -298,25 +432,44 @@
       const candidates = [[], []];
       for (const bar of system) {
         const measure = score.measures[index++];
-        bar.forEach((columns, staffIndex) => {
+        bar.forEach(({ columns, solidPairs }, staffIndex) => {
           const first = staffIndex * 2;
+          const staffTop = staffIndex === 0 ? STAFF_TOP.treble : STAFF_TOP.bass;
           const tracks = [notesInTrack(measure, first), notesInTrack(measure, first + 1)];
-          if (!aligns(columns, tracks)) return;
-          columns.forEach(({ pair }, column) => {
-            if (!pair) return;
-            pair.forEach((head, lane) => candidates[staffIndex].push({
-              note: tracks[lane][column],
-              voice: first + lane,
-              position: (staffIndex === 0 ? STAFF_TOP.treble : STAFF_TOP.bass) + head.step
-            }));
-          });
+          const onsets = tracks.map(soundingOnsets);
+          const sharedGrid = onsets[0].length === onsets[1].length
+            && onsets[0].every((event, i) => event.onset === onsets[1][i].onset);
+          const solidGrid = sharedGrid && onsets.every((events, lane) => events.length === tracks[lane].length
+            && events.every(({ note }) => !note.chord?.length)) && followsOnsets(solidPairs, onsets[0]);
+          for (let lane = 0; lane < 2; lane++) {
+            const events = onsets[lane];
+            const voiceColumns = columns.filter(({ heads }) => heads[lane]);
+            const matches = new Map(alignVoice(voiceColumns, events, lane).map(({ note, head }) => [note, head.step]));
+            if (sharedGrid) {
+              for (const { note, head } of alignVoice(columns, events, lane)) {
+                if (!matches.has(note)) matches.set(note, head.step);
+              }
+            }
+            if (solidGrid) {
+              solidPairs.forEach(({ pair }, i) => {
+                if (!pair) return;
+                const { note } = events[i];
+                const step = pair[lane].step;
+                // Two independent readings that disagree are insufficient to edit.
+                if (matches.has(note) && matches.get(note) !== step) matches.delete(note);
+                else if (first + lane > 0) matches.set(note, step);
+              });
+            }
+            for (const [note, step] of matches) {
+              candidates[staffIndex].push({ note, position: staffTop + step });
+            }
+          }
         });
       }
       for (const staff of candidates) {
         // Anchor the assumed SATB clef to at least one matching position in this system.
         if (!staff.some(({ note, position }) => staffPosition(note, tonic) === position)) continue;
-        for (const { note, position, voice } of staff) {
-          if (!voice) continue;
+        for (const { note, position } of staff) {
           checked++;
           if (ties.has(note)) continue;
           const pitch = proposedPitch(note, position, tonic, semitone);
