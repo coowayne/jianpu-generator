@@ -231,7 +231,7 @@
             </div>
             <p class="input-hint" id="measureCountHint">用來比對辨識結果。反覆段只計一次。</p>
             <label class="harmony-option"><input type="checkbox" id="includeHarmonyInput" aria-describedby="harmonyHint"> 辨識副旋律</label>
-            <p class="input-hint" id="harmonyHint">勾選後把原譜的其他聲部排在主旋律下方。</p>
+            <p class="input-hint" id="harmonyHint">勾選後會辨識並排入其他聲部，支援的合唱譜會校驗副聲部音高。</p>
             <div class="form-actions">
               <button type="button" class="btn" id="convertBtn" onclick="startConvert()" disabled>開始轉換</button>
             </div>
@@ -260,6 +260,7 @@
     </main>
   </div>
 
+  <script src="pitch-verification.js"></script>
   <script>
     const WORKER_URL = "https://jianpu-omr-api.wandering-poetry-ecb7.workers.dev";
     const SCORE_WIDTH = 1080;
@@ -291,6 +292,7 @@
     const slurEditHint = document.getElementById("slurEditHint");
 
     let currentImage = null;
+    let currentSourceCanvas = null;
     let currentScore = null;
     let currentPages = [];
     let currentMeasuresPerRow = DEFAULT_MEASURES_PER_ROW;
@@ -380,6 +382,7 @@
       conversion?.abort();
       conversion = null;
       currentImage = null;
+      currentSourceCanvas = null;
       clearResult();
       includeHarmonyInput.disabled = false;
       preview.style.display = "none";
@@ -406,6 +409,7 @@
         const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
 
         currentImage = { imageBase64: dataUrl.split(",")[1], mimeType: "image/jpeg" };
+        currentSourceCanvas = canvas;
         imagePreview.src = dataUrl;
         preview.style.display = "block";
         convertBtn.disabled = false;
@@ -440,20 +444,32 @@
         const response = await fetch(WORKER_URL, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...currentImage, includeHarmony }),
+          body: JSON.stringify({ ...currentImage, includeHarmony, streamResponse: includeHarmony }),
           signal: request.signal
         });
         const result = await response.json().catch(() => null);
         if (conversion !== request) return;
-        if (!response.ok) {
+        if (!response.ok || result?.error) {
           const detail = result?.details ?? result?.error?.message ?? result?.error;
           throw new Error(typeof detail === "string" ? detail : `HTTP ${response.status}`);
         }
 
-        currentScore = normalizeScore(extractScore(result));
-        if (includeHarmony && !currentScore.voiceLabels.length) throw new Error("辨識服務未回傳聲部標示。請重新轉換。");
-        document.getElementById("usedModelBadge").textContent =
-          result.resolvedModel || result.modelVersion || "未回報";
+        const score = normalizeScore(extractScore(result));
+        if (includeHarmony && !score.voiceLabels.length) throw new Error("辨識服務未回傳聲部標示。請重新轉換。");
+        const model = result.resolvedModel || result.modelVersion || "未回報";
+        if (includeHarmony && model === "gemini-4-neon") {
+          score.pitchVerification = null;
+          const count = measureCountInput.value ? measureCountInput.valueAsNumber : null;
+          if (!checkScore(score, count).errors.length && typeof window.verifyHarmonyPitches === "function") {
+            try {
+              score.pitchVerification = window.verifyHarmonyPitches(score, currentSourceCanvas);
+            } catch (error) {
+              console.warn("譜位校驗未完成。", error);
+            }
+          }
+        }
+        currentScore = score;
+        document.getElementById("usedModelBadge").textContent = model;
         document.getElementById("genTimestamp").textContent =
           `生成時間：${new Date().toLocaleString("zh-TW")}`;
         updateResult();
@@ -744,6 +760,12 @@
       const rows = renderRows(currentScore.measures, errors.length === 0, layout);
       if (currentScore.voiceLabels.length > 1) notes.push(`已排入聲部 ${currentScore.voiceLabels.join("、")}。`);
       else if (currentScore.voiceLabels.length === 1) notes.push("辨識結果只有一個聲部。");
+      if (currentScore.pitchVerification !== undefined) {
+        const result = currentScore.pitchVerification;
+        notes.push(result?.checked
+          ? `副聲部譜位校驗檢查了 ${result.checked} 個音，修正 ${result.corrected} 個音。`
+          : "原譜或聲部未能可靠對齊，保留原辨識音高。");
+      }
       if (rows[0].scoreWidth > SCORE_WIDTH) notes.push("短音符較密集，可左右滑動預覽。");
       statusBar.textContent = [status, ...notes].join(" ");
       showError(errors.join("\n"));
