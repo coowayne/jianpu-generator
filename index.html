@@ -763,7 +763,7 @@
       if (currentScore.pitchVerification !== undefined) {
         const result = currentScore.pitchVerification;
         notes.push(result?.checked
-          ? `副聲部譜位校驗檢查了 ${result.checked} 個音，修正 ${result.corrected} 個音。`
+          ? `逐聲部譜位校驗檢查了 ${result.checked} 個音，修正 ${result.corrected} 個音。`
           : "原譜或聲部未能可靠對齊，保留原辨識音高。");
       }
       if (rows[0].scoreWidth > SCORE_WIDTH) notes.push("短音符較密集，可左右滑動預覽。");
